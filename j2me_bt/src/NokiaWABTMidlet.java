@@ -23,8 +23,6 @@ import javax.microedition.lcdui.Displayable;
 import javax.microedition.lcdui.Font;
 import javax.microedition.lcdui.Form;
 import javax.microedition.lcdui.Graphics;
-import javax.microedition.lcdui.Image;
-import javax.microedition.lcdui.ImageItem;
 import javax.microedition.lcdui.List;
 import javax.microedition.lcdui.StringItem;
 import javax.microedition.lcdui.TextBox;
@@ -33,14 +31,14 @@ import javax.microedition.midlet.MIDlet;
 import javax.microedition.rms.RecordStore;
 
 public class NokiaWABTMidlet extends MIDlet implements CommandListener, DiscoveryListener {
-    private static final String RMS_NAME = "wabt_bt_cfg";
+    private static final String RMS_NAME = "wabt_sw_cfg";
+    private static final int CHATS_PER_PAGE = 6;
+    private static final int MSGS_PER_PAGE = 8;
 
     private Display display;
 
     private String btAddr = "";
-    private String btChannel = "4";
     private String btServiceUrl = "";
-    private String pin = "1234";
 
     private StreamConnection btConn;
     private InputStream btIn;
@@ -48,8 +46,6 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
     private Form settingsForm;
     private TextField tfAddr;
-    private TextField tfChan;
-    private TextField tfPin;
     private StringItem stInfo;
 
     private List btDeviceList;
@@ -60,37 +56,39 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private boolean searchingSdp = false;
     private String foundSdpUrl = "";
 
-    private ChatListCanvas chatListCanvas;
     private SplashCanvas splashCanvas;
-    private List contactList;
-    private Vector contactJids = new Vector();
-    private Vector contactNames = new Vector();
+    private ChatListCanvas chatListCanvas;
+    private int currentTab = 0; // 0 = chat, 1 = group
+    private int currentPage = 1;
+    private int totalPages = 1;
+    private int privUnread = 0;
+    private int grpUnread = 0;
+    private volatile boolean busyLoading = false;
+
     private ChatCanvas chatCanvas;
-    private List photoList;
-    private Vector photoIds = new Vector();
-    private Form photoForm;
-    private String currentJid = "";
+    private Vector rawMessages = new Vector();
+    private int msgOffset = 0;
+    private boolean hasMoreMsgs = false;
+    private boolean currentCanReply = true;
+    private String currentKey = "";
     private String currentName = "";
 
     private TextBox replyBox;
-    private Form newChatForm;
-    private TextField tfNewNumber;
 
-    private Command cmdScan = new Command("Scan BT", Command.OK, 1);
+    private Command cmdScan = new Command("Scan Android", Command.OK, 1);
     private Command cmdConnect = new Command("Hubungkan", Command.SCREEN, 2);
-    private Command cmdExit = new Command("Keluar", Command.EXIT, 3);
+    private Command cmdExit = new Command("Keluar", Command.EXIT, 6);
 
     private Command cmdPickDev = new Command("Pilih", Command.OK, 1);
     private Command cmdOpen = new Command("Buka", Command.OK, 1);
-    private Command cmdRefresh = new Command("Refresh", Command.SCREEN, 2);
-    private Command cmdNewChat = new Command("Chat Baru", Command.SCREEN, 3);
-    private Command cmdSettings = new Command("Ganti BT", Command.SCREEN, 4);
+    private Command cmdRefresh = new Command("Refresh (#)", Command.SCREEN, 2);
+    private Command cmdSwitchTab = new Command("Tab Chat/Grup", Command.SCREEN, 3);
+    private Command cmdSettings = new Command("Ganti Android", Command.SCREEN, 4);
 
-    private Command cmdReply = new Command("Balas", Command.OK, 1);
-    private Command cmdViewPhoto = new Command("Lihat Foto", Command.SCREEN, 2);
+    private Command cmdReply = new Command("Balas (5)", Command.OK, 1);
+    private Command cmdLoadMore = new Command("Pesan Lama (*)", Command.SCREEN, 2);
     private Command cmdBack = new Command("Kembali", Command.BACK, 3);
     private Command cmdSend = new Command("Kirim", Command.OK, 1);
-    private Command cmdStartChat = new Command("Mulai", Command.OK, 1);
 
     private boolean started = false;
 
@@ -100,7 +98,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             display = Display.getDisplay(this);
             loadConfig();
             if (cleanMac(btAddr).length() == 12) {
-                showSplash("Menghubungkan Bluetooth...");
+                showSplash("Menghubungkan ke Android...");
                 connectInBackground();
             } else {
                 showSettingsScreen();
@@ -125,13 +123,11 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         RecordStore rs = null;
         try {
             rs = RecordStore.openRecordStore(RMS_NAME, true);
-            if (rs.getNumRecords() >= 3) {
-                btAddr = new String(rs.getRecord(1), "UTF-8");
-                btChannel = new String(rs.getRecord(2), "UTF-8");
-                pin = new String(rs.getRecord(3), "UTF-8");
-            }
-            if (rs.getNumRecords() >= 4) {
-                btServiceUrl = new String(rs.getRecord(4), "UTF-8");
+            if (rs.getNumRecords() >= 2) {
+                byte[] b1 = rs.getRecord(1);
+                byte[] b2 = rs.getRecord(2);
+                if (b1 != null) btAddr = new String(b1, "UTF-8");
+                if (b2 != null) btServiceUrl = new String(b2, "UTF-8");
             }
         } catch (Exception e) {
         } finally {
@@ -144,16 +140,12 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         try {
             rs = RecordStore.openRecordStore(RMS_NAME, true);
             byte[] b1 = btAddr.getBytes("UTF-8");
-            byte[] b2 = btChannel.getBytes("UTF-8");
-            byte[] b3 = pin.getBytes("UTF-8");
-            byte[] b4 = btServiceUrl.getBytes("UTF-8");
-            while (rs.getNumRecords() < 4) {
+            byte[] b2 = btServiceUrl.getBytes("UTF-8");
+            while (rs.getNumRecords() < 2) {
                 rs.addRecord(new byte[0], 0, 0);
             }
             rs.setRecord(1, b1, 0, b1.length);
             rs.setRecord(2, b2, 0, b2.length);
-            rs.setRecord(3, b3, 0, b3.length);
-            rs.setRecord(4, b4, 0, b4.length);
         } catch (Exception e) {
         } finally {
             if (rs != null) try { rs.closeRecordStore(); } catch (Exception e) {}
@@ -172,14 +164,10 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     }
 
     private void showSettingsScreen() {
-        settingsForm = new Form("Nokia WA Bluetooth");
-        tfAddr = new TextField("MAC BT Laptop (opsional):", btAddr, 20, TextField.ANY);
-        tfChan = new TextField("Channel RFCOMM:", btChannel, 4, TextField.NUMERIC);
-        tfPin = new TextField("PIN Server:", pin, 20, TextField.NUMERIC);
-        stInfo = new StringItem("Info:", "Tekan 'Scan BT' untuk pilih Android/Laptop lalu 'Hubungkan'.");
+        settingsForm = new Form("NokiaWABT Setup");
+        tfAddr = new TextField("MAC BT Android (opsional):", btAddr, 20, TextField.ANY);
+        stInfo = new StringItem("Cara:", "1) Start Bridge & tekan 'Buat Terlihat' di Android. 2) Tekan 'Scan Android' di sini.");
         settingsForm.append(tfAddr);
-        settingsForm.append(tfChan);
-        settingsForm.append(tfPin);
         settingsForm.append(stInfo);
         settingsForm.addCommand(cmdScan);
         settingsForm.addCommand(cmdConnect);
@@ -199,7 +187,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     }
 
     private void startBluetoothScan() {
-        stInfo.setText("Mencari perangkat Bluetooth...");
+        showSplash("Mencari HP Android...");
         btDevices.removeAllElements();
         new Thread(new Runnable() {
             public void run() {
@@ -209,9 +197,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
                     RemoteDevice[] preknown = agent.retrieveDevices(DiscoveryAgent.PREKNOWN);
                     if (preknown != null) {
-                        for (int i = 0; i < preknown.length; i++) {
-                            addUniqueDevice(preknown[i]);
-                        }
+                        for (int i = 0; i < preknown.length; i++) addUniqueDevice(preknown[i]);
                     }
 
                     scanning = true;
@@ -222,7 +208,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                         }
                     }
 
-                    btDeviceList = new List("Pilih Laptop BT", Choice.IMPLICIT);
+                    btDeviceList = new List("Pilih HP Android", Choice.IMPLICIT);
                     if (btDevices.size() == 0) {
                         btDeviceList.append("(Tidak ada perangkat BT)", null);
                     } else {
@@ -242,8 +228,8 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                     btDeviceList.addCommand(cmdBack);
                     btDeviceList.setCommandListener(NokiaWABTMidlet.this);
                     display.setCurrent(btDeviceList);
-                    stInfo.setText("Pilih laptop dari daftar.");
                 } catch (Exception e) {
+                    showSettingsScreen();
                     stInfo.setText(cat("Scan gagal: ", e.toString()));
                 }
             }
@@ -254,9 +240,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         String addr = rd.getBluetoothAddress();
         for (int i = 0; i < btDevices.size(); i++) {
             RemoteDevice existing = (RemoteDevice) btDevices.elementAt(i);
-            if (existing.getBluetoothAddress().equals(addr)) {
-                return;
-            }
+            if (existing.getBluetoothAddress().equals(addr)) return;
         }
         btDevices.addElement(rd);
     }
@@ -275,9 +259,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     public void servicesDiscovered(int transID, ServiceRecord[] servRecord) {
         if (servRecord != null && servRecord.length > 0 && foundSdpUrl.length() == 0) {
             String u = servRecord[0].getConnectionURL(ServiceRecord.NOAUTHENTICATE_NOENCRYPT, false);
-            if (u != null && u.length() > 0) {
-                foundSdpUrl = u;
-            }
+            if (u != null && u.length() > 0) foundSdpUrl = u;
         }
     }
 
@@ -291,8 +273,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private String findSdpUrl(RemoteDevice rd) {
         foundSdpUrl = "";
         try {
-            LocalDevice local = LocalDevice.getLocalDevice();
-            DiscoveryAgent agent = local.getDiscoveryAgent();
+            DiscoveryAgent agent = LocalDevice.getLocalDevice().getDiscoveryAgent();
             UUID[] uuids = new UUID[1];
             uuids[0] = new UUID(0x1101);
             searchingSdp = true;
@@ -336,24 +317,20 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
     private String cleanMac(String raw) {
         StringBuffer sb = new StringBuffer();
-        String s = raw.trim().toUpperCase();
+        String s = raw == null ? "" : raw.trim().toUpperCase();
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) {
-                sb.append(c);
-            }
+            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F')) sb.append(c);
         }
         return sb.toString();
     }
 
     private void ensureConnected() throws IOException {
-        if (btConn != null && btIn != null && btOut != null) {
-            return;
-        }
+        if (btConn != null && btIn != null && btOut != null) return;
         closeBt();
         String mac = cleanMac(btAddr);
         if (mac.length() != 12) {
-            throw new IOException("MAC BT belum diisi / salah");
+            throw new IOException("Pilih HP Android lewat Scan dulu");
         }
 
         // 1. Fast-connect memakai savedServiceUrl
@@ -368,7 +345,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             }
         }
 
-        // 2. Fallback: direct SDP search UUID 0x1101 ke savedMacAddress (tanpa inquiry)
+        // 2. Fallback: direct SDP search UUID 0x1101 ke MAC tersimpan (tanpa inquiry)
         String sdpUrl = findSdpByMac(mac);
         if (sdpUrl != null && sdpUrl.length() > 0) {
             btServiceUrl = sdpUrl;
@@ -379,13 +356,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             return;
         }
 
-        // 3. Fallback terakhir: channel manual
-        String fallbackUrl = new StringBuffer("btspp://").append(mac)
-            .append(":").append(btChannel)
-            .append(";authenticate=false;encrypt=false;master=false").toString();
-        btConn = (StreamConnection) Connector.open(fallbackUrl);
-        btOut = btConn.openOutputStream();
-        btIn = btConn.openInputStream();
+        throw new IOException("Layanan Android Bridge tidak ditemukan. Pastikan Start Bridge aktif.");
     }
 
     private synchronized Vector btRequest(String cmdLine) throws IOException {
@@ -399,32 +370,18 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         }
     }
 
-    private synchronized byte[] btRequestBytes(String cmdLine) throws IOException {
-        try {
-            ensureConnected();
-            return sendAndReadBytes(cmdLine);
-        } catch (IOException e) {
-            closeBt();
-            ensureConnected();
-            return sendAndReadBytes(cmdLine);
-        }
-    }
-
     private Vector sendAndRead(String cmdLine) throws IOException {
         byte[] outBytes = cat(cmdLine, "\n").getBytes("UTF-8");
         btOut.write(outBytes);
         btOut.flush();
 
         String header = readLineUtf8(btIn);
-        if (header == null) {
-            throw new IOException("Koneksi BT terputus");
-        }
+        if (header == null) throw new IOException("Koneksi BT terputus");
+
         Vector res = new Vector();
         if (header.startsWith("LEN|")) {
             int count = 0;
-            try {
-                count = Integer.parseInt(header.substring(4).trim());
-            } catch (Exception e) {}
+            try { count = Integer.parseInt(header.substring(4).trim()); } catch (Exception e) {}
             for (int i = 0; i < count; i++) {
                 String l = readLineUtf8(btIn);
                 if (l == null) break;
@@ -436,57 +393,21 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         return res;
     }
 
-    private byte[] sendAndReadBytes(String cmdLine) throws IOException {
-        byte[] outBytes = cat(cmdLine, "\n").getBytes("UTF-8");
-        btOut.write(outBytes);
-        btOut.flush();
-
-        String header = readLineUtf8(btIn);
-        if (header == null || !header.startsWith("BYTES|")) {
-            throw new IOException("Respon gambar tidak valid");
-        }
-        int len = 0;
-        try {
-            len = Integer.parseInt(header.substring(6).trim());
-        } catch (Exception e) {}
-        if (len <= 0) {
-            return new byte[0];
-        }
-        byte[] data = new byte[len];
-        int off = 0;
-        while (off < len) {
-            int r = btIn.read(data, off, len - off);
-            if (r == -1) throw new IOException("Gambar terputus");
-            off += r;
-        }
-        return data;
-    }
-
     private static String readLineUtf8(InputStream is) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         int b;
         while ((b = is.read()) != -1) {
-            if (b == '\n') {
-                break;
-            }
-            if (b != '\r') {
-                baos.write(b);
-            }
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
         }
-        if (b == -1 && baos.size() == 0) {
-            return null;
-        }
+        if (b == -1 && baos.size() == 0) return null;
         return new String(baos.toByteArray(), "UTF-8");
     }
 
-    private void doConnect() {
+    private void doConnectFromSettings() {
         btAddr = cleanMac(tfAddr.getString());
-        btChannel = tfChan.getString().trim();
-        if (btChannel.length() == 0) btChannel = "4";
-        pin = tfPin.getString().trim();
         saveConfig();
-
-        showSplash("Menghubungkan Bluetooth...");
+        showSplash("Menghubungkan ke Android...");
         connectInBackground();
     }
 
@@ -494,21 +415,19 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    Vector lines = btRequest(cat("STATUS|", pin));
+                    Vector lines = btRequest("STATUS");
                     String res = lines.size() > 0 ? (String) lines.elementAt(0) : "ERR|Kosong";
                     String[] parts = splitByPipe(res);
                     if (parts.length >= 2 && "OK".equals(parts[0])) {
-                        String state = parts[1];
-                        if ("connected".equals(state)) {
-                            fetchChats();
-                        } else if ("qr".equals(state)) {
+                        saveConfig();
+                        if ("need_notif".equals(parts[1])) {
                             showSettingsScreen();
-                            stInfo.setText("Menunggu scan QR di server...");
-                            showAlert("Scan QR", "Silakan scan QR WhatsApp di server Anda.", AlertType.INFO, settingsForm);
+                            stInfo.setText("Aktifkan Akses Notifikasi WA di HP Android dulu!");
+                            showAlert("Izin Notifikasi", "Aktifkan 'Akses Notifikasi WA' di aplikasi Android Bridge.", AlertType.WARNING, settingsForm);
                         } else {
-                            showSettingsScreen();
-                            stInfo.setText(cat("Status: ", state));
-                            showAlert("Status WA", cat("Status: ", state), AlertType.INFO, settingsForm);
+                            currentTab = 0;
+                            currentPage = 1;
+                            fetchChats(currentTab, currentPage);
                         }
                     } else {
                         showSettingsScreen();
@@ -524,12 +443,17 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         }).start();
     }
 
-    private void fetchChats() {
+    private void fetchChats(final int tab, final int page) {
+        if (busyLoading) return;
+        busyLoading = true;
+        currentTab = tab;
+        currentPage = page < 1 ? 1 : page;
+
         if (chatListCanvas == null) {
             chatListCanvas = new ChatListCanvas();
             chatListCanvas.addCommand(cmdOpen);
             chatListCanvas.addCommand(cmdRefresh);
-            chatListCanvas.addCommand(cmdNewChat);
+            chatListCanvas.addCommand(cmdSwitchTab);
             chatListCanvas.addCommand(cmdSettings);
             chatListCanvas.addCommand(cmdExit);
             chatListCanvas.setCommandListener(this);
@@ -540,15 +464,31 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    Vector lines = btRequest(cat("CHATS|", pin));
+                    String tabParam = (tab == 1) ? "group" : "chat";
+                    String cmd = new StringBuffer("CHATS|").append(tabParam)
+                        .append("|").append(currentPage)
+                        .append("|").append(CHATS_PER_PAGE).toString();
+                    Vector lines = btRequest(cmd);
                     if (lines.size() == 0) {
-                        showAlert("Error", "Respon kosong", AlertType.ERROR, settingsForm);
+                        chatListCanvas.setLoading(false);
+                        showAlert("Error", "Respon kosong", AlertType.ERROR, chatListCanvas);
                         return;
                     }
                     String header = (String) lines.elementAt(0);
                     if (!header.startsWith("OK|")) {
-                        showAlert("Error", header, AlertType.ERROR, settingsForm);
+                        chatListCanvas.setLoading(false);
+                        showAlert("Error", header, AlertType.ERROR, chatListCanvas);
                         return;
+                    }
+                    // OK|count|page|totalPages|privUnread|grpUnread
+                    String[] hParts = splitByPipe(header);
+                    if (hParts.length >= 4) {
+                        try { currentPage = Integer.parseInt(hParts[2].trim()); } catch (Exception e) {}
+                        try { totalPages = Integer.parseInt(hParts[3].trim()); } catch (Exception e) {}
+                    }
+                    if (hParts.length >= 6) {
+                        try { privUnread = Integer.parseInt(hParts[4].trim()); } catch (Exception e) {}
+                        try { grpUnread = Integer.parseInt(hParts[5].trim()); } catch (Exception e) {}
                     }
 
                     Vector items = new Vector();
@@ -556,26 +496,38 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                         String[] cols = splitByPipe((String) lines.elementAt(i));
                         if (cols.length >= 4) {
                             ChatItem ci = new ChatItem();
-                            ci.jid = cols[0];
+                            ci.key = cols[0];
                             ci.name = cols[1];
                             ci.time = cols[2];
                             ci.preview = cols[3];
+                            ci.isGroup = (tab == 1);
+                            ci.unread = 0;
+                            if (cols.length >= 5) {
+                                try { ci.unread = Integer.parseInt(cols[4].trim()); } catch (Exception e) {}
+                            }
+                            ci.canReply = (cols.length < 6 || "1".equals(cols[5].trim()));
                             items.addElement(ci);
                         }
                     }
-                    chatListCanvas.setItems(items);
+                    chatListCanvas.setPageItems(items);
                 } catch (Exception e) {
                     chatListCanvas.setLoading(false);
-                    showAlert("Error Chat", e.toString(), AlertType.ERROR, settingsForm);
+                    showAlert("Error BT", e.toString(), AlertType.ERROR, chatListCanvas);
+                } finally {
+                    busyLoading = false;
                 }
             }
         }).start();
     }
 
-    private void openChatRoom(final String jid, final String name) {
-        currentJid = jid;
+    private void openChatRoom(final String key, final String name) {
+        currentKey = key;
         currentName = name;
-        photoIds.removeAllElements();
+        rawMessages.removeAllElements();
+        msgOffset = 0;
+        hasMoreMsgs = false;
+        currentCanReply = true;
+
         chatCanvas = new ChatCanvas(name);
         chatCanvas.setStatus("memuat...");
         chatCanvas.addCommand(cmdReply);
@@ -583,17 +535,22 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         chatCanvas.addCommand(cmdBack);
         chatCanvas.setCommandListener(this);
         display.setCurrent(chatCanvas);
-        fetchMessages();
+        fetchMessages(false);
     }
 
-    private void fetchMessages() {
+    private void fetchMessages(final boolean loadOlder) {
+        if (busyLoading) return;
+        busyLoading = true;
+        final int reqOffset = loadOlder ? msgOffset : 0;
         if (chatCanvas != null) {
-            chatCanvas.setStatus("memuat...");
+            chatCanvas.setStatus(loadOlder ? "muat lama..." : "memuat...");
         }
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    String cmd = new StringBuffer("MSGS|").append(pin).append("|").append(currentJid).toString();
+                    String cmd = new StringBuffer("MSGS|").append(currentKey)
+                        .append("|").append(MSGS_PER_PAGE)
+                        .append("|").append(reqOffset).toString();
                     Vector lines = btRequest(cmd);
                     if (lines.size() == 0) return;
                     String header = (String) lines.elementAt(0);
@@ -601,89 +558,47 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                         showAlert("Error", header, AlertType.ERROR, chatCanvas);
                         return;
                     }
-                    Vector msgs = new Vector();
-                    Vector newPhotoIds = new Vector();
-                    Vector newPhotoLabels = new Vector();
+                    // OK|count|hasMore|canReply
+                    String[] hParts = splitByPipe(header);
+                    hasMoreMsgs = (hParts.length >= 3 && "1".equals(hParts[2].trim()));
+                    currentCanReply = (hParts.length < 4 || "1".equals(hParts[3].trim()));
+
+                    Vector chunk = new Vector();
                     for (int i = 1; i < lines.size(); i++) {
                         String[] cols = splitByPipe((String) lines.elementAt(i));
                         if (cols.length >= 4) {
-                            if (cols.length >= 5 && cols[4].length() > 0) {
-                                newPhotoIds.addElement(cols[4]);
-                                int num = newPhotoIds.size();
-                                String lbl = new StringBuffer("#").append(num)
-                                    .append(" [").append(cols[2]).append("] ").append(cols[3]).toString();
-                                newPhotoLabels.addElement(lbl);
-                                cols[3] = new StringBuffer("[#").append(num).append("] ").append(cols[3]).toString();
-                            }
-                            msgs.addElement(cols);
+                            chunk.addElement(cols);
                         }
                     }
-                    photoIds = newPhotoIds;
-                    photoList = new List("Pilih Foto", Choice.IMPLICIT);
-                    for (int i = 0; i < newPhotoLabels.size(); i++) {
-                        photoList.append((String) newPhotoLabels.elementAt(i), null);
-                    }
-                    photoList.setSelectCommand(cmdOpen);
-                    photoList.addCommand(cmdBack);
-                    photoList.setCommandListener(NokiaWABTMidlet.this);
 
-                    chatCanvas.removeCommand(cmdViewPhoto);
-                    if (photoIds.size() > 0) {
-                        chatCanvas.addCommand(cmdViewPhoto);
+                    if (loadOlder) {
+                        for (int i = 0; i < rawMessages.size(); i++) chunk.addElement(rawMessages.elementAt(i));
+                        rawMessages = chunk;
+                    } else {
+                        rawMessages = chunk;
                     }
-                    chatCanvas.setMessages(msgs);
-                    chatCanvas.setStatus("online");
+                    msgOffset = rawMessages.size();
+
+                    chatCanvas.removeCommand(cmdLoadMore);
+                    if (hasMoreMsgs) chatCanvas.addCommand(cmdLoadMore);
+                    chatCanvas.setMessages(rawMessages, hasMoreMsgs, loadOlder);
+                    chatCanvas.setStatus(currentCanReply ? "#Refr | 5:Balas" : "Notif ditutup di HP");
                 } catch (Exception e) {
-                    if (chatCanvas != null) {
-                        chatCanvas.setStatus("offline");
-                    }
+                    if (chatCanvas != null) chatCanvas.setStatus("terputus | #Refr");
                     showAlert("Error Pesan", e.toString(), AlertType.ERROR, chatCanvas);
-                }
-            }
-        }).start();
-    }
-
-    private void openPhotoMenu() {
-        if (photoIds.size() == 0) {
-            showAlert("Info", "Tidak ada foto di chat ini.", AlertType.INFO, chatCanvas);
-        } else if (photoIds.size() == 1) {
-            viewPhotoById((String) photoIds.elementAt(0), "#1");
-        } else {
-            display.setCurrent(photoList);
-        }
-    }
-
-    private void viewPhotoById(final String mediaId, final String label) {
-        if (chatCanvas != null) {
-            chatCanvas.setStatus("mengunduh foto...");
-        }
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    String cmd = new StringBuffer("IMG|").append(pin).append("|").append(mediaId).toString();
-                    byte[] imgBytes = btRequestBytes(cmd);
-                    if (imgBytes.length == 0) {
-                        showAlert("Foto", "Foto tidak ditemukan di server.", AlertType.WARNING, chatCanvas);
-                        chatCanvas.setStatus("online");
-                        return;
-                    }
-                    Image img = Image.createImage(imgBytes, 0, imgBytes.length);
-                    photoForm = new Form(cat("Foto ", label));
-                    photoForm.append(new ImageItem("", img, ImageItem.LAYOUT_CENTER, "Foto"));
-                    photoForm.addCommand(cmdBack);
-                    photoForm.setCommandListener(NokiaWABTMidlet.this);
-                    chatCanvas.setStatus("online");
-                    display.setCurrent(photoForm);
-                } catch (Exception e) {
-                    if (chatCanvas != null) chatCanvas.setStatus("online");
-                    showAlert("Gagal Foto", e.toString(), AlertType.ERROR, chatCanvas);
+                } finally {
+                    busyLoading = false;
                 }
             }
         }).start();
     }
 
     private void showReplyBox() {
-        replyBox = new TextBox(cat("Kirim ke ", currentName), "", 300, TextField.ANY);
+        if (!currentCanReply) {
+            showAlert("Info", "Notifikasi chat ini sudah ditutup di Android. Tunggu pesan baru masuk.", AlertType.INFO, chatCanvas);
+            return;
+        }
+        replyBox = new TextBox(cat("Balas ", currentName), "", 300, TextField.ANY);
         replyBox.addCommand(cmdSend);
         replyBox.addCommand(cmdBack);
         replyBox.setCommandListener(this);
@@ -691,79 +606,32 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     }
 
     private void sendCurrentReply() {
-        final String text = replyBox.getString().replace('\n', ' ').replace('\r', ' ').trim();
+        final String text = replyBox.getString().replace('\r', ' ').replace('\n', ' ').trim();
         if (text.length() == 0) {
-            showAlert("Peringatan", "Pesan kosong", AlertType.WARNING, replyBox);
+            showAlert("Peringatan", "Pesan tidak boleh kosong", AlertType.WARNING, replyBox);
             return;
         }
         display.setCurrent(chatCanvas);
-        if (chatCanvas != null) {
-            chatCanvas.setStatus("mengirim...");
-        }
+        if (chatCanvas != null) chatCanvas.setStatus("mengirim...");
+
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    String cmd = new StringBuffer("SEND|").append(pin).append("|")
-                        .append(currentJid).append("|").append(text).toString();
+                    String cmd = new StringBuffer("SEND|").append(currentKey).append("|").append(text).toString();
                     Vector lines = btRequest(cmd);
                     String res = lines.size() > 0 ? (String) lines.elementAt(0) : "ERR|Kosong";
                     if (res.startsWith("OK|")) {
-                        fetchMessages();
+                        fetchMessages(false);
                     } else {
+                        if (chatCanvas != null) chatCanvas.setStatus("#Refr | 5:Balas");
                         showAlert("Gagal Kirim", res, AlertType.ERROR, chatCanvas);
                     }
                 } catch (Exception e) {
+                    if (chatCanvas != null) chatCanvas.setStatus("#Refr | 5:Balas");
                     showAlert("Error Kirim", e.toString(), AlertType.ERROR, chatCanvas);
                 }
             }
         }).start();
-    }
-
-    private void showContactsPicker() {
-        chatListCanvas.setLoading(true);
-        new Thread(new Runnable() {
-            public void run() {
-                try {
-                    Vector lines = btRequest(cat("CONTACTS|", pin));
-                    chatListCanvas.setLoading(false);
-                    contactList = new List("Pilih Kontak", Choice.IMPLICIT);
-                    contactJids.removeAllElements();
-                    contactNames.removeAllElements();
-
-                    contactJids.addElement("__MANUAL__");
-                    contactNames.addElement("Ketik Nomor");
-                    contactList.append("[+ Ketik Nomor Manual]", null);
-
-                    if (lines.size() > 0 && ((String) lines.elementAt(0)).startsWith("OK|")) {
-                        for (int i = 1; i < lines.size(); i++) {
-                            String[] cols = splitByPipe((String) lines.elementAt(i));
-                            if (cols.length >= 2) {
-                                contactJids.addElement(cols[0]);
-                                contactNames.addElement(cols[1]);
-                                contactList.append(cols[1], null);
-                            }
-                        }
-                    }
-                    contactList.setSelectCommand(cmdOpen);
-                    contactList.addCommand(cmdBack);
-                    contactList.setCommandListener(NokiaWABTMidlet.this);
-                    display.setCurrent(contactList);
-                } catch (Exception e) {
-                    chatListCanvas.setLoading(false);
-                    showNewChatForm();
-                }
-            }
-        }).start();
-    }
-
-    private void showNewChatForm() {
-        newChatForm = new Form("Chat Baru");
-        tfNewNumber = new TextField("Nomor WA (mis. 0812...):", "", 25, TextField.PHONENUMBER);
-        newChatForm.append(tfNewNumber);
-        newChatForm.addCommand(cmdStartChat);
-        newChatForm.addCommand(cmdBack);
-        newChatForm.setCommandListener(this);
-        display.setCurrent(newChatForm);
     }
 
     public void commandAction(Command c, Displayable d) {
@@ -773,7 +641,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         } else if (c == cmdScan) {
             startBluetoothScan();
         } else if (c == cmdConnect) {
-            doConnect();
+            doConnectFromSettings();
         } else if (c == cmdSettings) {
             showSettingsScreen();
         } else if (c == cmdPickDev || (c == List.SELECT_COMMAND && d == btDeviceList)) {
@@ -781,55 +649,41 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             if (idx >= 0 && idx < btDevices.size()) {
                 final RemoteDevice rd = (RemoteDevice) btDevices.elementAt(idx);
                 btAddr = rd.getBluetoothAddress();
-                showSettingsScreen();
-                tfAddr.setString(btAddr);
-                stInfo.setText("Mencari layanan Bluetooth (SPP)...");
+                showSplash("Mencari layanan Android Bridge...");
                 new Thread(new Runnable() {
                     public void run() {
                         btServiceUrl = findSdpUrl(rd);
-                        doConnect();
+                        saveConfig();
+                        connectInBackground();
                     }
                 }).start();
             }
         } else if (c == cmdRefresh) {
-            if (d == chatListCanvas) fetchChats();
-            else if (d == chatCanvas) fetchMessages();
+            if (d == chatListCanvas) fetchChats(currentTab, 1);
+            else if (d == chatCanvas) fetchMessages(false);
+        } else if (c == cmdSwitchTab && d == chatListCanvas) {
+            fetchChats(currentTab == 0 ? 1 : 0, 1);
+        } else if (c == cmdLoadMore && d == chatCanvas) {
+            if (hasMoreMsgs) fetchMessages(true);
         } else if (c == cmdOpen && d == chatListCanvas) {
             ChatItem sel = chatListCanvas.getSelected();
             if (sel != null) {
-                openChatRoom(sel.jid, sel.name);
+                sel.unread = 0;
+                openChatRoom(sel.key, sel.name);
             }
-        } else if ((c == cmdOpen || c == List.SELECT_COMMAND) && d == photoList) {
-            int idx = photoList.getSelectedIndex();
-            if (idx >= 0 && idx < photoIds.size()) {
-                viewPhotoById((String) photoIds.elementAt(idx), cat("#", String.valueOf(idx + 1)));
-            }
-        } else if (c == cmdNewChat) {
-            showContactsPicker();
-        } else if ((c == cmdOpen || c == List.SELECT_COMMAND) && d == contactList) {
-            int idx = contactList.getSelectedIndex();
-            if (idx >= 0 && idx < contactJids.size()) {
-                String jid = (String) contactJids.elementAt(idx);
-                String name = (String) contactNames.elementAt(idx);
-                if ("__MANUAL__".equals(jid)) {
-                    showNewChatForm();
-                } else {
-                    openChatRoom(jid, name);
-                }
-            }
-        } else if (c == cmdStartChat) {
-            String num = tfNewNumber.getString().trim();
-            if (num.length() > 0) openChatRoom(num, num);
         } else if (c == cmdReply) {
             showReplyBox();
-        } else if (c == cmdViewPhoto) {
-            openPhotoMenu();
         } else if (c == cmdSend) {
             sendCurrentReply();
         } else if (c == cmdBack) {
-            if (d == btDeviceList) showSettingsScreen();
-            else if (d == chatCanvas || d == newChatForm || d == contactList) display.setCurrent(chatListCanvas);
-            else if (d == replyBox || d == photoForm || d == photoList) display.setCurrent(chatCanvas);
+            if (d == btDeviceList) {
+                showSettingsScreen();
+            } else if (d == chatCanvas) {
+                display.setCurrent(chatListCanvas);
+                fetchChats(currentTab, 1);
+            } else if (d == replyBox) {
+                display.setCurrent(chatCanvas);
+            }
         }
     }
 
@@ -843,9 +697,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         }
         v.addElement(s.substring(start));
         String[] arr = new String[v.size()];
-        for (int i = 0; i < v.size(); i++) {
-            arr[i] = (String) v.elementAt(i);
-        }
+        for (int i = 0; i < v.size(); i++) arr[i] = (String) v.elementAt(i);
         return arr;
     }
 
@@ -862,21 +714,22 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         if (s == null) return "";
         if (f.stringWidth(s) <= maxW) return s;
         int len = s.length();
-        while (len > 0 && f.stringWidth(cat(s.substring(0, len), "...")) > maxW) {
-            len--;
-        }
+        while (len > 0 && f.stringWidth(cat(s.substring(0, len), "...")) > maxW) len--;
         return cat(s.substring(0, len), "...");
     }
 
     private static class ChatItem {
-        String jid;
+        String key;
         String name;
         String time;
         String preview;
+        boolean isGroup;
+        int unread;
+        boolean canReply;
     }
 
     private class ChatListCanvas extends Canvas {
-        private Vector items = new Vector();
+        private Vector pageItems = new Vector();
         private int selected = 0;
         private int topIndex = 0;
         private boolean loading = false;
@@ -885,59 +738,57 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         private final Font fName = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_SMALL);
         private final Font fSub = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
 
-        void setLoading(boolean l) {
-            this.loading = l;
-            repaint();
-        }
+        void setLoading(boolean l) { this.loading = l; repaint(); }
 
-        void setItems(Vector newItems) {
-            this.items = newItems;
+        void setPageItems(Vector newItems) {
+            this.pageItems = newItems;
             this.loading = false;
-            if (selected >= items.size()) selected = 0;
-            if (topIndex > selected) topIndex = selected;
+            this.selected = 0;
+            this.topIndex = 0;
             repaint();
         }
 
         ChatItem getSelected() {
-            if (selected >= 0 && selected < items.size()) {
-                return (ChatItem) items.elementAt(selected);
-            }
+            if (selected >= 0 && selected < pageItems.size()) return (ChatItem) pageItems.elementAt(selected);
             return null;
         }
 
-        protected void keyPressed(int keyCode) {
-            handleKey(keyCode);
-        }
-
-        protected void keyRepeated(int keyCode) {
-            handleKey(keyCode);
-        }
+        protected void keyPressed(int keyCode) { handleKey(keyCode); }
+        protected void keyRepeated(int keyCode) { handleKey(keyCode); }
 
         private void handleKey(int keyCode) {
+            if (keyCode == KEY_POUND) { fetchChats(currentTab, 1); return; }
+            if (keyCode == KEY_NUM0) { if (currentPage < totalPages) fetchChats(currentTab, currentPage + 1); return; }
+            if (keyCode == KEY_STAR) { if (currentPage > 1) fetchChats(currentTab, currentPage - 1); return; }
+
             int action = getGameAction(keyCode);
-            int headerH = 30;
+            int headerH = 50;
+            int footerH = 16;
             int rowH = 42;
-            int visibleRows = (getHeight() - headerH) / rowH;
+            int visibleRows = (getHeight() - headerH - footerH) / rowH;
             if (visibleRows < 1) visibleRows = 1;
 
-            if (action == UP || keyCode == KEY_NUM2) {
+            if (action == LEFT || keyCode == KEY_NUM4) {
+                if (currentTab != 0) fetchChats(0, 1);
+            } else if (action == RIGHT || keyCode == KEY_NUM6) {
+                if (currentTab != 1) fetchChats(1, 1);
+            } else if (action == UP || keyCode == KEY_NUM2) {
                 if (selected > 0) {
                     selected--;
                     if (selected < topIndex) topIndex = selected;
                     repaint();
                 }
             } else if (action == DOWN || keyCode == KEY_NUM8) {
-                if (selected < items.size() - 1) {
+                if (selected < pageItems.size() - 1) {
                     selected++;
-                    if (selected >= topIndex + visibleRows) {
-                        topIndex = selected - visibleRows + 1;
-                    }
+                    if (selected >= topIndex + visibleRows) topIndex = selected - visibleRows + 1;
                     repaint();
                 }
             } else if (action == FIRE || keyCode == KEY_NUM5) {
                 ChatItem sel = getSelected();
                 if (sel != null) {
-                    openChatRoom(sel.jid, sel.name);
+                    sel.unread = 0;
+                    openChatRoom(sel.key, sel.name);
                 }
             }
         }
@@ -945,78 +796,127 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         protected void paint(Graphics g) {
             int w = getWidth();
             int h = getHeight();
-            int headerH = 30;
+            int titleH = 26;
+            int tabH = 24;
+            int headerH = titleH + tabH;
+            int footerH = 16;
             int rowH = 42;
 
-            // Background putih bersih khas WhatsApp
             g.setColor(0xFFFFFF);
-            g.fillRect(0, headerH, w, h - headerH);
+            g.fillRect(0, headerH, w, h - headerH - footerH);
 
-            // Header hijau WhatsApp
             g.setColor(0x075E54);
             g.fillRect(0, 0, w, headerH);
             g.setColor(0xFFFFFF);
             g.setFont(fHeader);
-            g.drawString("WhatsApp", 8, 5, Graphics.TOP | Graphics.LEFT);
+            g.drawString("WhatsApp BT", 8, 3, Graphics.TOP | Graphics.LEFT);
             g.setColor(0xA5D6A7);
             g.setFont(fSub);
-            String rightLabel = loading ? "memuat..." : cat(String.valueOf(items.size()), " chat");
-            g.drawString(rightLabel, w - 8, 8, Graphics.TOP | Graphics.RIGHT);
+            String rightLabel = loading
+                ? "memuat..."
+                : new StringBuffer("Hal ").append(currentPage).append("/").append(totalPages).toString();
+            g.drawString(rightLabel, w - 8, 6, Graphics.TOP | Graphics.RIGHT);
 
-            if (items.size() == 0) {
+            int halfW = w / 2;
+            String tab0 = privUnread > 0 ? new StringBuffer("CHAT (").append(privUnread).append(")").toString() : "CHAT";
+            String tab1 = grpUnread > 0 ? new StringBuffer("GRUP (").append(grpUnread).append(")").toString() : "GRUP";
+
+            g.setFont(fName);
+            g.setColor(currentTab == 0 ? 0xFFFFFF : 0xA5D6A7);
+            g.drawString(tab0, halfW / 2, titleH + 4, Graphics.TOP | Graphics.HCENTER);
+            g.setColor(currentTab == 1 ? 0xFFFFFF : 0xA5D6A7);
+            g.drawString(tab1, halfW + (halfW / 2), titleH + 4, Graphics.TOP | Graphics.HCENTER);
+
+            g.setColor(0x25D366);
+            if (currentTab == 0) g.fillRect(4, headerH - 3, halfW - 8, 3);
+            else g.fillRect(halfW + 4, headerH - 3, halfW - 8, 3);
+
+            if (pageItems.size() == 0) {
                 g.setColor(0x667781);
                 g.setFont(fSub);
-                g.drawString(loading ? "Mengambil daftar chat..." : "Belum ada chat.", w / 2, headerH + 30, Graphics.TOP | Graphics.HCENTER);
-                return;
-            }
+                String emptyMsg = loading ? "Memuat notifikasi WA..." : "Belum ada chat masuk (#Refr)";
+                g.drawString(emptyMsg, w / 2, headerH + 30, Graphics.TOP | Graphics.HCENTER);
+            } else {
+                g.setClip(0, headerH, w, h - headerH - footerH);
+                int y = headerH;
+                for (int i = topIndex; i < pageItems.size() && y < h - footerH; i++) {
+                    ChatItem ci = (ChatItem) pageItems.elementAt(i);
+                    boolean isSel = (i == selected);
+                    if (isSel) {
+                        g.setColor(0xBBDEFB);
+                        g.fillRect(0, y, w, rowH);
+                        g.setColor(0x1565C0);
+                        g.fillRect(0, y, 5, rowH);
+                        g.drawLine(0, y, w, y);
+                        g.drawLine(0, y + rowH - 1, w, y + rowH - 1);
+                    }
 
-            int y = headerH;
-            for (int i = topIndex; i < items.size() && y < h; i++) {
-                ChatItem ci = (ChatItem) items.elementAt(i);
-                if (i == selected) {
-                    g.setColor(0xE7F8EE);
-                    g.fillRect(0, y, w, rowH);
+                    int avSize = 26;
+                    int avX = 9;
+                    int avY = y + (rowH - avSize) / 2;
+                    g.setColor(ci.isGroup ? 0x1565C0 : ((i % 2 == 0) ? 0x25D366 : 0x128C7E));
+                    g.fillArc(avX, avY, avSize, avSize, 0, 360);
+                    g.setColor(0xFFFFFF);
+                    g.setFont(fName);
+                    String initial = ci.name.length() > 0 ? ci.name.substring(0, 1).toUpperCase() : "?";
+                    g.drawString(initial, avX + avSize / 2, avY + 5, Graphics.TOP | Graphics.HCENTER);
+
+                    int textX = avX + avSize + 8;
+                    int timeW = fSub.stringWidth(ci.time) + 10;
+                    int nameMaxW = w - textX - timeW;
+
+                    g.setColor(isSel ? 0x0D47A1 : 0x111B21);
+                    g.setFont(fName);
+                    g.drawString(fitText(ci.name, fName, nameMaxW), textX, y + 4, Graphics.TOP | Graphics.LEFT);
+
+                    g.setColor(ci.unread > 0 ? 0x075E54 : (isSel ? 0x0D47A1 : 0x667781));
+                    g.setFont(fSub);
+                    g.drawString(ci.time, w - 6, y + 4, Graphics.TOP | Graphics.RIGHT);
+
+                    int badgeW = 0;
+                    if (ci.unread > 0) {
+                        String bText = ci.unread > 99 ? "99+" : String.valueOf(ci.unread);
+                        int bw = fSub.stringWidth(bText) + 10;
+                        if (bw < 18) bw = 18;
+                        int bh = 15;
+                        int bx = w - bw - 6;
+                        int by = y + 22;
+                        g.setColor(0x25D366);
+                        g.fillRoundRect(bx, by, bw, bh, 8, 8);
+                        g.setColor(0xFFFFFF);
+                        g.setFont(fName);
+                        g.drawString(bText, bx + bw / 2, by, Graphics.TOP | Graphics.HCENTER);
+                        badgeW = bw + 10;
+                    }
+
+                    g.setColor(isSel ? 0x111B21 : 0x667781);
+                    g.setFont(ci.unread > 0 ? fName : fSub);
+                    g.drawString(fitText(ci.preview, ci.unread > 0 ? fName : fSub, w - textX - 8 - badgeW), textX, y + 21, Graphics.TOP | Graphics.LEFT);
+
+                    if (!isSel) {
+                        g.setColor(0xEEEEEE);
+                        g.drawLine(textX, y + rowH - 1, w, y + rowH - 1);
+                    }
+                    y += rowH;
                 }
-
-                // Avatar bulat inisial
-                int avSize = 28;
-                int avX = 6;
-                int avY = y + (rowH - avSize) / 2;
-                g.setColor((i % 2 == 0) ? 0x25D366 : 0x128C7E);
-                g.fillArc(avX, avY, avSize, avSize, 0, 360);
-                g.setColor(0xFFFFFF);
-                g.setFont(fName);
-                String initial = ci.name.length() > 0 ? ci.name.substring(0, 1).toUpperCase() : "?";
-                g.drawString(initial, avX + avSize / 2, avY + 6, Graphics.TOP | Graphics.HCENTER);
-
-                int textX = avX + avSize + 8;
-                int timeW = fSub.stringWidth(ci.time) + 10;
-                int nameMaxW = w - textX - timeW;
-
-                g.setColor(0x111B21);
-                g.setFont(fName);
-                g.drawString(fitText(ci.name, fName, nameMaxW), textX, y + 5, Graphics.TOP | Graphics.LEFT);
-
-                g.setColor(0x667781);
-                g.setFont(fSub);
-                g.drawString(ci.time, w - 6, y + 5, Graphics.TOP | Graphics.RIGHT);
-
-                g.setColor(0x667781);
-                g.setFont(fSub);
-                g.drawString(fitText(ci.preview, fSub, w - textX - 8), textX, y + 22, Graphics.TOP | Graphics.LEFT);
-
-                g.setColor(0xEEEEEE);
-                g.drawLine(textX, y + rowH - 1, w, y + rowH - 1);
-
-                y += rowH;
+                g.setClip(0, 0, w, h);
             }
+
+            g.setColor(0xF0F2F5);
+            g.fillRect(0, h - footerH, w, footerH);
+            g.setColor(0xCCCCCC);
+            g.drawLine(0, h - footerH, w, h - footerH);
+            g.setColor(0x075E54);
+            g.setFont(fSub);
+            g.drawString("#Refr  *Prev  0Next", w / 2, h - footerH + 1, Graphics.TOP | Graphics.HCENTER);
         }
     }
 
     private class ChatCanvas extends Canvas {
         private String title;
-        private String status = "online";
+        private String status = "#Refr | 5:Balas";
         private Vector bubbles = new Vector();
+        private boolean showLoadMoreBanner = false;
         private int scrollY = 0;
         private int totalHeight = 0;
 
@@ -1024,24 +924,19 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         private final Font fText = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
         private final Font fTime = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
 
-        ChatCanvas(String title) {
-            this.title = title;
-        }
+        ChatCanvas(String title) { this.title = title; }
+        void setStatus(String s) { this.status = s; repaint(); }
 
-        void setStatus(String s) {
-            this.status = s;
-            repaint();
-        }
-
-        void setMessages(Vector msgs) {
+        void setMessages(Vector msgs, boolean moreOlder, boolean keepTop) {
             int w = getWidth();
             if (w <= 0) w = 240;
             int h = getHeight();
             if (h <= 0) h = 320;
             int maxW = (w * 76) / 100;
 
+            this.showLoadMoreBanner = moreOlder;
             Vector built = new Vector();
-            int y = 6;
+            int y = moreOlder ? 28 : 6;
             for (int i = 0; i < msgs.size(); i++) {
                 String[] cols = (String[]) msgs.elementAt(i);
                 boolean fromMe = "1".equals(cols[0]);
@@ -1062,9 +957,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                 if (contentW > maxW) contentW = maxW;
 
                 int bh = (lines.size() * fText.getHeight()) + fTime.getHeight() + 10;
-                if (!fromMe && sender.length() > 0) {
-                    bh += fBold.getHeight();
-                }
+                if (!fromMe && sender.length() > 0) bh += fBold.getHeight();
 
                 Bubble b = new Bubble();
                 b.fromMe = fromMe;
@@ -1080,21 +973,19 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             this.bubbles = built;
             this.totalHeight = y;
             int viewH = h - 30;
-            this.scrollY = totalHeight > viewH ? totalHeight - viewH : 0;
+            this.scrollY = keepTop ? 0 : (totalHeight > viewH ? totalHeight - viewH : 0);
             repaint();
         }
 
-        protected void keyPressed(int keyCode) {
-            handleKey(keyCode);
-        }
-
-        protected void keyRepeated(int keyCode) {
-            handleKey(keyCode);
-        }
+        protected void keyPressed(int keyCode) { handleKey(keyCode); }
+        protected void keyRepeated(int keyCode) { handleKey(keyCode); }
 
         private void handleKey(int keyCode) {
+            if (keyCode == KEY_POUND) { fetchMessages(false); return; }
+            if (keyCode == KEY_STAR) { if (hasMoreMsgs) fetchMessages(true); return; }
+
             int action = getGameAction(keyCode);
-            int step = 24;
+            int step = 28;
             int viewH = getHeight() - 30;
             int maxScroll = totalHeight > viewH ? totalHeight - viewH : 0;
             if (action == UP || keyCode == KEY_NUM2) {
@@ -1105,6 +996,8 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                 scrollY += step;
                 if (scrollY > maxScroll) scrollY = maxScroll;
                 repaint();
+            } else if (action == FIRE || keyCode == KEY_NUM5) {
+                showReplyBox();
             }
         }
 
@@ -1124,42 +1017,47 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                 g.setClip(0, headerH, w, h - headerH);
                 int y = headerH + 6 - scrollY;
 
+                if (showLoadMoreBanner) {
+                    if (y + 20 >= headerH && y <= h) {
+                        g.setColor(0xE1F5FE);
+                        g.fillRoundRect(24, y, w - 48, 18, 6, 6);
+                        g.setColor(0x0277BD);
+                        g.drawRoundRect(24, y, w - 48, 18, 6, 6);
+                        g.setFont(fTime);
+                        g.drawString("[* Muat pesan lama]", w / 2, y + 2, Graphics.TOP | Graphics.HCENTER);
+                    }
+                    y += 22;
+                }
+
                 for (int i = 0; i < bubbles.size(); i++) {
                     Bubble b = (Bubble) bubbles.elementAt(i);
-                    boolean fromMe = b.fromMe;
-                    String sender = b.sender;
-                    String time = b.time;
-                    Vector lines = b.lines;
-                    int contentW = b.contentW;
-                    int bh = b.bh;
-
-                    if (y + bh >= headerH && y <= h) {
-                        int bx = fromMe ? (w - contentW - 6) : 6;
-                        g.setColor(fromMe ? 0xDCF8C6 : 0xFFFFFF);
-                        g.fillRect(bx, y, contentW, bh);
+                    if (y + b.bh >= headerH && y <= h) {
+                        int bx = b.fromMe ? (w - b.contentW - 6) : 6;
+                        g.setColor(b.fromMe ? 0xDCF8C6 : 0xFFFFFF);
+                        g.fillRect(bx, y, b.contentW, b.bh);
                         g.setColor(0xCCCCCC);
-                        g.drawRect(bx, y, contentW, bh);
+                        g.drawRect(bx, y, b.contentW, b.bh);
 
                         int ty = y + 4;
-                        if (!fromMe && sender.length() > 0) {
+                        if (!b.fromMe && b.sender.length() > 0) {
                             g.setColor(0x075E54);
                             g.setFont(fBold);
-                            g.drawString(sender, bx + 6, ty, Graphics.TOP | Graphics.LEFT);
+                            g.drawString(b.sender, bx + 6, ty, Graphics.TOP | Graphics.LEFT);
                             ty += fBold.getHeight();
                         }
 
                         g.setColor(0x111B21);
                         g.setFont(fText);
-                        for (int j = 0; j < lines.size(); j++) {
-                            g.drawString((String) lines.elementAt(j), bx + 6, ty, Graphics.TOP | Graphics.LEFT);
+                        for (int j = 0; j < b.lines.size(); j++) {
+                            g.drawString((String) b.lines.elementAt(j), bx + 6, ty, Graphics.TOP | Graphics.LEFT);
                             ty += fText.getHeight();
                         }
 
                         g.setColor(0x667781);
                         g.setFont(fTime);
-                        g.drawString(time, bx + contentW - 5, ty, Graphics.TOP | Graphics.RIGHT);
+                        g.drawString(b.time, bx + b.contentW - 5, ty, Graphics.TOP | Graphics.RIGHT);
                     }
-                    y += bh + 6;
+                    y += b.bh + 6;
                 }
                 g.setClip(0, 0, w, h);
             }
@@ -1176,10 +1074,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
         private Vector wrapText(String text, Font f, int maxW) {
             Vector out = new Vector();
-            if (text == null || text.length() == 0) {
-                out.addElement("");
-                return out;
-            }
+            if (text == null || text.length() == 0) { out.addElement(""); return out; }
             int len = text.length();
             int start = 0;
             while (start < len) {
@@ -1188,16 +1083,11 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                 while (end < len) {
                     char ch = text.charAt(end);
                     if (ch == ' ') lastSpace = end;
-                    if (f.stringWidth(text.substring(start, end + 1)) > maxW) {
-                        break;
-                    }
+                    if (f.stringWidth(text.substring(start, end + 1)) > maxW) break;
                     end++;
                 }
-                if (end == start) {
-                    end = start + 1;
-                } else if (end < len && lastSpace > start) {
-                    end = lastSpace;
-                }
+                if (end == start) end = start + 1;
+                else if (end < len && lastSpace > start) end = lastSpace;
                 out.addElement(text.substring(start, end).trim());
                 start = (end < len && text.charAt(end) == ' ') ? end + 1 : end;
             }
@@ -1219,10 +1109,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         private final Font fLogo = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE);
         private final Font fSub = Font.getFont(Font.FACE_SYSTEM, Font.STYLE_PLAIN, Font.SIZE_SMALL);
 
-        void setStatus(String s) {
-            this.status = s;
-            repaint();
-        }
+        void setStatus(String s) { this.status = s; repaint(); }
 
         protected void paint(Graphics g) {
             int w = getWidth();
@@ -1232,7 +1119,6 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             g.setColor(0xFFFFFF);
             g.fillRect(0, 0, w, h);
 
-            // Ikon lingkaran hijau WhatsApp
             int r = 44;
             g.setColor(0x25D366);
             g.fillArc((w - r) / 2, cy - r, r, r, 0, 360);
@@ -1242,7 +1128,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
             g.setColor(0x075E54);
             g.setFont(fLogo);
-            g.drawString("WhatsApp", w / 2, cy + 10, Graphics.TOP | Graphics.HCENTER);
+            g.drawString("WhatsApp BT", w / 2, cy + 10, Graphics.TOP | Graphics.HCENTER);
 
             g.setColor(0x667781);
             g.setFont(fSub);

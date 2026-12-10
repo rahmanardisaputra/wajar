@@ -27,19 +27,19 @@ jar cfm build/unverified.jar MANIFEST.MF -C build/classes .
 echo "[4/5] Shrinking & preverifying with ProGuard..."
 java -jar ../j2me/lib/proguard.jar @proguard.pro
 
-JAR_SIZE=$(stat -c%s dist/NokiaWABT.jar)
+JAR_SIZE=$(stat -c%s dist/nokiawabt.jar)
 
-echo "[5/5] Generating NokiaWABT.jad (size: ${JAR_SIZE} bytes)..."
-cat > dist/NokiaWABT.jad <<EOF
+echo "[5/5] Generating nokiawabt.jad (size: ${JAR_SIZE} bytes)..."
+cat > dist/nokiawabt.jad <<EOF
 MIDlet-1: NokiaWABT, , NokiaWABTMidlet
 MIDlet-Jar-Size: ${JAR_SIZE}
-MIDlet-Jar-URL: NokiaWABT.jar
+MIDlet-Jar-URL: nokiawabt.jar
 MIDlet-Name: NokiaWABT
 MIDlet-Vendor: Custom
-MIDlet-Version: 1.0.0
+MIDlet-Version: 2.0.0
 MicroEdition-Configuration: CLDC-1.1
 MicroEdition-Profile: MIDP-2.0
 EOF
 
-echo "Build NokiaWABT selesai!"
+echo "Build nokiawabt selesai!"
 ls -lh dist/

@@ -1,5 +1,5 @@
 -injars build/unverified.jar
--outjars dist/NokiaWABT.jar
+-outjars dist/nokiawabt.jar
 -libraryjars ../j2me/lib/cldcapi11.jar
 -libraryjars ../j2me/lib/midpapi20.jar
 -libraryjars build/jsr82.jar
