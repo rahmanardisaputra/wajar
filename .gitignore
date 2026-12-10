@@ -1,0 +1,31 @@
+# Sensitive WhatsApp session, contacts, chat DB & media
+server/auth_info/
+server/contacts.json
+server/db.json
+server/media/
+.env
+.env.*
+
+# Dependencies & caches
+node_modules/
+server/node_modules/
+__pycache__/
+*.pyc
+*.log
+*.bak
+javac.*.args
+
+# J2ME intermediate build outputs (keep dist/*.jar and dist/*.jad)
+j2me/build/
+j2me_bt/build/
+j2me_browser/build/
+j2me_netlab/build/
+
+# Android Studio / Gradle local & build files
+apk/.gradle/
+apk/.idea/
+apk/local.properties
+apk/build/
+apk/app/build/
+*.iml
+.DS_Store

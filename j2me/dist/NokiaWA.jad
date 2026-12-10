@@ -1,0 +1,9 @@
+MIDlet-1: NokiaWA, , NokiaWAMidlet
+MIDlet-Jar-Size: 27518
+MIDlet-Jar-URL: NokiaWA.jar
+MIDlet-Name: NokiaWA
+MIDlet-Permissions-Opt: javax.microedition.io.Connector.http, javax.microedition.io.Connector.https, javax.microedition.io.Connector.socket
+MIDlet-Vendor: Custom
+MIDlet-Version: 1.0.0
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0

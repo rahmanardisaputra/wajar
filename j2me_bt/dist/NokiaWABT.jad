@@ -1,0 +1,8 @@
+MIDlet-1: NokiaWABT, , NokiaWABTMidlet
+MIDlet-Jar-Size: 20886
+MIDlet-Jar-URL: NokiaWABT.jar
+MIDlet-Name: NokiaWABT
+MIDlet-Vendor: Custom
+MIDlet-Version: 1.0.0
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0

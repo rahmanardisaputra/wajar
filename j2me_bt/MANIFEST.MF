@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: NokiaWABT
+MIDlet-Version: 1.0.0
+MIDlet-Vendor: Custom
+MIDlet-1: NokiaWABT, , NokiaWABTMidlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1
