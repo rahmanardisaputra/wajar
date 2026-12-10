@@ -6,7 +6,7 @@ Proyek ini menyediakan **2 versi** yang bisa dipilih sesuai kebutuhan Anda:
 
 | Fitur | Versi 1: Bluetooth (Mode Smartwatch) | Versi 2: Server Mandiri (2G Direct) |
 | :--- | :--- | :--- |
-| **File Utama** | `apk/` (Android) + `j2me_bt/dist/nokiawabt.jar` | `server/` (Node.js) + `j2me/dist/NokiaWA.jar` |
+| **File Utama** | `wajar-bridge.apk` (Android) + `j2me_bt/dist/nokiawabt.jar` | `server/` (Node.js) + `j2me/dist/NokiaWA.jar` |
 | **Cocok Untuk** | **Pengguna umum (paling mudah)** | Pengguna teknis / *self-host* VPS |
 | **Butuh Server / VPS?** | **Tidak** (100% lokal di HP Anda) | Ya (VPS / laptop yang menjalankan Node.js) |
 | **Butuh Paket Data di Nokia?** | **Tidak** (bahkan bisa tanpa kartu SIM) | Ya (internet 2G / EDGE di HP Nokia) |
@@ -23,15 +23,15 @@ Cara kerja mirip *smartwatch*: aplikasi Android membaca notifikasi WhatsApp resm
 > **Privasi 100% Lokal:** Aplikasi Android (`apk/`) sengaja dibuat **tanpa izin `INTERNET`**, sehingga dijamin tidak ada data chat yang dikirim ke luar perangkat Anda.
 
 ### Cara Pakai Versi Bluetooth
-1. **Pasang Aplikasi Android Bridge (`apk/`):**
-   - Build APK via Gradle (`cd apk && ./gradlew assembleDebug`) atau install dari `apk/app/build/outputs/apk/debug/app-debug.apk`.
+1. **Pasang Aplikasi Android Bridge (`wajar-bridge.apk`):**
+   - Unduh dan install **`wajar-bridge.apk`** di HP Android Anda *(atau build sendiri dari folder `apk/` via `cd apk && ./gradlew assembleDebug`)*.
    - Buka **NokiaWA Smartwatch** dan selesaikan **Checklist 3 Langkah**:
      1. **Izin Bluetooth & Notif** → *Izinkan*
      2. **Akses Notifikasi WA** → *Buka* lalu aktifkan **NokiaWA Smartwatch Bridge**
      3. **Baterai Tanpa Batas** → *Atur* (agar tidak dimatikan di latar belakang)
    - Tekan **Start Bridge**, lalu tekan **Buat Terlihat di Scan BT (120 dtk)** untuk setup pertama kali.
 2. **Pasang di HP Nokia / J2ME:**
-   - Salin `j2me_bt/dist/nokiawabt.jar` dan `j2me_bt/dist/nokiawabt.jad` ke microSD / memori HP.
+   - Unduh dan salin `j2me_bt/dist/nokiawabt.jar` (dan opsional `j2me_bt/dist/nokiawabt.jad`) ke microSD / memori HP Nokia (via kabel USB / card reader microSD).
    - Buka **NokiaWABT** → pilih **Scan Android** → pilih nama HP Android Anda.
    - Setup cukup dilakukan **1 kali**; pembukaan berikutnya otomatis menyambung ulang langsung dari *splash screen*.
 
@@ -81,7 +81,8 @@ Cocok jika Anda ingin memakai Nokia X2-02 **sendirian tanpa membawa HP Android**
 ---
 
 ## Struktur Folder & Build Ulang
-- `apk/` — Project Android Studio (Kotlin + Jetpack Compose) untuk Bluetooth Bridge Mode Smartwatch (`cd apk && ./gradlew assembleDebug`).
+- `wajar-bridge.apk` — File APK siap pasang untuk HP Android (Bluetooth Bridge Mode Smartwatch).
+- `apk/` — Source project Android Studio (Kotlin + Jetpack Compose) untuk `wajar-bridge.apk` (`cd apk && ./gradlew assembleDebug`).
 - `j2me_bt/` — Source & hasil build **Versi Bluetooth** (`./j2me_bt/build.sh` → `j2me_bt/dist/nokiawabt.jar`).
 - `server/` — Server Node.js + Baileys untuk **Versi Server Mandiri**.
 - `j2me/` — Source & hasil build **Versi Server 2G** (`./j2me/build.sh` → `j2me/dist/NokiaWA.jar`).
