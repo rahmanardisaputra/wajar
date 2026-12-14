@@ -9,10 +9,14 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 object WaNotificationStore {
 
@@ -36,11 +40,23 @@ object WaNotificationStore {
         var remoteInputs: Array<RemoteInput>?
     )
 
-    private const val MAX_CHATS = 60
-    private const val MAX_MSGS_PER_CHAT = 40
+    private const val MAX_CHATS = 100
+    private const val MAX_MSGS_PER_CHAT = 100
+    private const val HISTORY_FILENAME = "wa_history.json"
 
     private val threads = ConcurrentHashMap<String, ChatThread>()
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    private var historyFile: File? = null
+    @Volatile
+    private var initialized = false
+    @Volatile
+    private var saveScheduled = false
+
+    @Volatile
+    private var onNewMessageListener: ((key: String, name: String, preview: String) -> Unit)? = null
 
     private val _chatCount = MutableStateFlow(0)
     val chatCount = _chatCount.asStateFlow()
@@ -48,8 +64,125 @@ object WaNotificationStore {
     private val _listenerConnected = MutableStateFlow(false)
     val listenerConnected = _listenerConnected.asStateFlow()
 
+    fun setOnNewMessageListener(listener: ((key: String, name: String, preview: String) -> Unit)?) {
+        onNewMessageListener = listener
+    }
+
     fun setListenerConnected(connected: Boolean) {
         _listenerConnected.value = connected
+    }
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            historyFile = File(context.applicationContext.filesDir, HISTORY_FILENAME)
+            loadFromDiskLocked()
+            initialized = true
+        }
+    }
+
+    private fun loadFromDiskLocked() {
+        val file = historyFile ?: return
+        if (!file.exists()) return
+        try {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val arr = root.optJSONArray("threads") ?: return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("key", "").trim()
+                if (key.isEmpty()) continue
+                val msgs = mutableListOf<ChatMsg>()
+                val mArr = obj.optJSONArray("messages")
+                if (mArr != null) {
+                    for (j in 0 until mArr.length()) {
+                        val m = mArr.optJSONObject(j) ?: continue
+                        msgs.add(
+                            ChatMsg(
+                                fromMe = m.optBoolean("fromMe", false),
+                                sender = m.optString("sender", ""),
+                                text = m.optString("text", ""),
+                                timeStr = m.optString("timeStr", ""),
+                                ts = m.optLong("ts", 0L)
+                            )
+                        )
+                    }
+                }
+                var loadedName = obj.optString("name", key).trim()
+                if (isSelfName(loadedName, null)) {
+                    val otherSender = msgs.lastOrNull { !it.fromMe && !isSelfName(it.sender, null) }?.sender
+                    if (!otherSender.isNullOrEmpty()) {
+                        loadedName = otherSender
+                    } else if (msgs.none { !it.fromMe }) {
+                        continue
+                    }
+                }
+                threads[key] = ChatThread(
+                    key = key,
+                    name = loadedName,
+                    isGroup = obj.optBoolean("isGroup", false),
+                    lastMsg = obj.optString("lastMsg", ""),
+                    lastTs = obj.optLong("lastTs", 0L),
+                    unread = obj.optInt("unread", 0),
+                    messages = msgs,
+                    replyAction = null,
+                    remoteInputs = null
+                )
+            }
+            _chatCount.value = threads.size
+            BridgeService.addLog("Riwayat lokal dimuat: ${threads.size} chat")
+        } catch (e: Exception) {
+            BridgeService.addLog("Gagal baca riwayat: ${e.message}")
+        }
+    }
+
+    private fun scheduleSave() {
+        if (historyFile == null || saveScheduled) return
+        saveScheduled = true
+        ioExecutor.execute {
+            try {
+                Thread.sleep(600)
+            } catch (_: InterruptedException) {
+            }
+            saveScheduled = false
+            saveSnapshotNow()
+        }
+    }
+
+    private fun saveSnapshotNow() {
+        val file = historyFile ?: return
+        val jsonStr = synchronized(this) {
+            val arr = JSONArray()
+            for (t in threads.values.sortedByDescending { it.lastTs }.take(MAX_CHATS)) {
+                val obj = JSONObject()
+                obj.put("key", t.key)
+                obj.put("name", t.name)
+                obj.put("isGroup", t.isGroup)
+                obj.put("lastMsg", t.lastMsg)
+                obj.put("lastTs", t.lastTs)
+                obj.put("unread", t.unread)
+                val mArr = JSONArray()
+                for (m in t.messages.takeLast(MAX_MSGS_PER_CHAT)) {
+                    val mo = JSONObject()
+                    mo.put("fromMe", m.fromMe)
+                    mo.put("sender", m.sender)
+                    mo.put("text", m.text)
+                    mo.put("timeStr", m.timeStr)
+                    mo.put("ts", m.ts)
+                    mArr.put(mo)
+                }
+                obj.put("messages", mArr)
+                arr.put(obj)
+            }
+            JSONObject().put("threads", arr).toString()
+        }
+        try {
+            val tmp = File(file.parentFile, "$HISTORY_FILENAME.tmp")
+            tmp.writeText(jsonStr, Charsets.UTF_8)
+            tmp.renameTo(file)
+        } catch (e: Exception) {
+            BridgeService.addLog("Gagal simpan riwayat: ${e.message}")
+        }
     }
 
     fun sanitize(str: String?, maxLen: Int = 300): String {
@@ -64,12 +197,32 @@ object WaNotificationStore {
         }
     }
 
-    fun onNotificationPosted(sbn: StatusBarNotification) {
+    private fun isSelfName(name: String?, selfUserName: String?): Boolean {
+        val n = name?.trim().orEmpty()
+        if (n.isEmpty()) return true
+        if (n.equals("You", ignoreCase = true) ||
+            n.equals("Anda", ignoreCase = true) ||
+            n.equals("Saya", ignoreCase = true) ||
+            n.equals("Me", ignoreCase = true)
+        ) return true
+        val self = selfUserName?.trim().orEmpty()
+        if (self.isNotEmpty() && n.equals(self, ignoreCase = true)) return true
+        return false
+    }
+
+    private fun formatLastPreview(msg: ChatMsg, isGroup: Boolean): String {
+        return when {
+            msg.fromMe -> sanitize("Anda: ${msg.text}", 55)
+            isGroup && msg.sender.isNotEmpty() -> sanitize("${msg.sender}: ${msg.text}", 55)
+            else -> sanitize(msg.text, 55)
+        }
+    }
+
+    fun onNotificationPosted(sbn: StatusBarNotification, notifyPush: Boolean = true) {
         val pkg = sbn.packageName
         if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return
 
         val notif = sbn.notification ?: return
-        // Abaikan notifikasi ringkasan / group summary atau status sistem tanpa aksi balas
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         var foundAction: Notification.Action? = null
@@ -83,7 +236,6 @@ object WaNotificationStore {
         }
 
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notif)
-        // Hanya proses notifikasi chat asli (punya tombol Reply atau MessagingStyle)
         if (foundAction == null && messagingStyle == null) return
 
         val extras = notif.extras
@@ -91,16 +243,38 @@ object WaNotificationStore {
         val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (rawTitle.isEmpty() && messagingStyle == null) return
 
+        val selfUserName = messagingStyle?.user?.name?.toString()?.trim()
+        val selfUserKey = messagingStyle?.user?.key
+
         val isGroup = messagingStyle?.isGroupConversation == true || rawTitle.contains(":")
+
+        val otherSenderFromMsgs = messagingStyle?.messages?.lastOrNull { m ->
+            val p = m.person
+            if (p == null) false
+            else if (selfUserKey != null && p.key == selfUserKey) false
+            else !isSelfName(p.name?.toString(), selfUserName)
+        }?.person?.name?.toString()?.trim()
+
+        val rawTitleCandidate = if (rawTitle.contains(":")) rawTitle.substringBefore(":").trim() else rawTitle
+        val extraConvTitle = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()
+
         val convTitle = messagingStyle?.conversationTitle?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: if (rawTitle.contains(":")) rawTitle.substringBefore(":").trim() else rawTitle
+            ?.takeIf { !isSelfName(it, selfUserName) }
+            ?: extraConvTitle?.takeIf { !isSelfName(it, selfUserName) }
+            ?: otherSenderFromMsgs?.takeIf { !isSelfName(it, selfUserName) }
+            ?: rawTitleCandidate.takeIf { !isSelfName(it, selfUserName) }
+            ?: ""
 
-        if (convTitle.isEmpty()) return
+        val tagPart = sbn.tag?.trim()?.takeIf { it.isNotEmpty() }
+        val keySeed = tagPart ?: convTitle.takeIf { it.isNotEmpty() } ?: return
+        val stableKey = sanitize("${pkg}_$keySeed", 80).replace(" ", "_")
 
-        // Kunci stabil per percakapan (berdasarkan package + tag/id atau judul percakapan)
-        val stableKey = sanitize("${pkg}_${sbn.tag ?: convTitle}", 80)
-            .replace(" ", "_")
+        val existingName = synchronized(this) { threads[stableKey]?.name }
+        val resolvedTitle = when {
+            convTitle.isNotEmpty() -> sanitize(convTitle, 36)
+            !existingName.isNullOrEmpty() && !isSelfName(existingName, selfUserName) -> existingName
+            else -> return
+        }
 
         val nowMs = System.currentTimeMillis()
         val incomingMsgs = mutableListOf<ChatMsg>()
@@ -109,15 +283,17 @@ object WaNotificationStore {
             for (m in messagingStyle.messages) {
                 val txt = sanitize(m.text?.toString(), 300)
                 if (txt.isEmpty()) continue
-                val senderName = sanitize(m.person?.name?.toString() ?: convTitle, 36)
+                val person = m.person
+                val rawSender = person?.name?.toString()?.trim().orEmpty()
+                val fromMe = (person == null) ||
+                    (selfUserKey != null && person.key == selfUserKey) ||
+                    isSelfName(rawSender, selfUserName)
+                val senderName = if (fromMe) "Saya" else sanitize(rawSender.ifEmpty { resolvedTitle }, 36)
                 val ts = if (m.timestamp > 0) m.timestamp else nowMs
-                val fromMe = senderName.equals("You", ignoreCase = true) ||
-                    senderName.equals("Anda", ignoreCase = true) ||
-                    senderName.equals("Saya", ignoreCase = true)
                 incomingMsgs.add(
                     ChatMsg(
                         fromMe = fromMe,
-                        sender = if (fromMe) "Saya" else senderName,
+                        sender = senderName,
                         text = txt,
                         timeStr = fmtTime(ts),
                         ts = ts
@@ -125,14 +301,15 @@ object WaNotificationStore {
                 )
             }
         } else if (rawText.isNotEmpty()) {
-            val sender = if (rawTitle.contains(":")) {
-                sanitize(rawTitle.substringAfter(":").trim(), 36)
-            } else {
-                sanitize(convTitle, 36)
+            val fromMe = isSelfName(rawTitle, selfUserName)
+            val sender = when {
+                fromMe -> "Saya"
+                rawTitle.contains(":") -> sanitize(rawTitle.substringAfter(":").trim(), 36)
+                else -> resolvedTitle
             }
             incomingMsgs.add(
                 ChatMsg(
-                    fromMe = false,
+                    fromMe = fromMe,
                     sender = sender,
                     text = sanitize(rawText, 300),
                     timeStr = fmtTime(sbn.postTime),
@@ -143,11 +320,16 @@ object WaNotificationStore {
 
         if (incomingMsgs.isEmpty()) return
 
+        var addedAny = false
+        var addedIncoming = 0
+        var latestPreview = ""
+        var finalThreadName = resolvedTitle
+
         synchronized(this) {
             val thread = threads.getOrPut(stableKey) {
                 ChatThread(
                     key = stableKey,
-                    name = sanitize(convTitle, 36),
+                    name = resolvedTitle,
                     isGroup = isGroup,
                     lastMsg = "",
                     lastTs = 0L,
@@ -158,21 +340,37 @@ object WaNotificationStore {
                 )
             }
 
-            thread.name = sanitize(convTitle, 36)
-            thread.isGroup = isGroup
+            if (convTitle.isNotEmpty() && !isSelfName(convTitle, selfUserName)) {
+                thread.name = sanitize(convTitle, 36)
+            }
+            if (messagingStyle != null) {
+                thread.isGroup = messagingStyle.isGroupConversation
+            } else if (isGroup) {
+                thread.isGroup = true
+            }
+            finalThreadName = thread.name
+
             if (foundAction != null && foundInputs != null) {
                 thread.replyAction = foundAction
                 thread.remoteInputs = foundInputs
             }
 
-            var addedNew = 0
             for (im in incomingMsgs) {
                 val exists = thread.messages.any { old ->
-                    old.sender == im.sender && old.text == im.text && kotlin.math.abs(old.ts - im.ts) < 5000L
+                    if (im.fromMe) {
+                        old.fromMe && old.text == im.text && kotlin.math.abs(old.ts - im.ts) < 15000L
+                    } else {
+                        !old.fromMe && old.sender == im.sender && old.text == im.text &&
+                            (old.ts == im.ts || kotlin.math.abs(old.ts - im.ts) < 1000L)
+                    }
                 }
                 if (!exists) {
                     thread.messages.add(im)
-                    if (!im.fromMe) addedNew++
+                    addedAny = true
+                    if (!im.fromMe) {
+                        addedIncoming++
+                        latestPreview = sanitize(im.text, 40)
+                    }
                 }
             }
 
@@ -183,11 +381,11 @@ object WaNotificationStore {
 
             val newest = thread.messages.lastOrNull()
             if (newest != null) {
-                thread.lastMsg = sanitize(newest.text, 55)
+                thread.lastMsg = formatLastPreview(newest, thread.isGroup)
                 thread.lastTs = newest.ts
             }
-            if (addedNew > 0) {
-                thread.unread += addedNew
+            if (addedIncoming > 0) {
+                thread.unread += addedIncoming
             }
 
             if (threads.size > MAX_CHATS) {
@@ -197,7 +395,15 @@ object WaNotificationStore {
             _chatCount.value = threads.size
         }
 
-        BridgeService.addLog("WA masuk: ${sanitize(convTitle, 24)}")
+        if (addedAny) {
+            scheduleSave()
+        }
+        if (addedIncoming > 0) {
+            BridgeService.addLog("WA masuk: $finalThreadName")
+            if (notifyPush) {
+                onNewMessageListener?.invoke(stableKey, finalThreadName, latestPreview)
+            }
+        }
     }
 
     fun getChatsPage(tab: String, page: Int, limit: Int): String {
@@ -231,10 +437,12 @@ object WaNotificationStore {
     }
 
     fun getMessagesPage(key: String, limit: Int, offset: Int): String {
-        synchronized(this) {
+        var clearedUnread = false
+        val result = synchronized(this) {
             val thread = threads[key] ?: return "OK|0|0|0"
-            if (offset == 0) {
+            if (offset == 0 && thread.unread > 0) {
                 thread.unread = 0
+                clearedUnread = true
             }
             val safeLimit = limit.coerceIn(1, 20)
             val safeOffset = maxOf(0, offset)
@@ -250,8 +458,10 @@ object WaNotificationStore {
                 val meFlag = if (m.fromMe) "1" else "0"
                 lines.add("$meFlag|${sanitize(m.sender, 30)}|${m.timeStr}|${sanitize(m.text, 300)}")
             }
-            return lines.joinToString("\n")
+            lines.joinToString("\n")
         }
+        if (clearedUnread) scheduleSave()
+        return result
     }
 
     fun sendReply(context: Context, key: String, text: String): String {
@@ -290,10 +500,11 @@ object WaNotificationStore {
                 if (thread.messages.size > MAX_MSGS_PER_CHAT) {
                     thread.messages.removeAt(0)
                 }
-                thread.lastMsg = sanitize(cleanText, 55)
+                thread.lastMsg = sanitize("Anda: $cleanText", 55)
                 thread.lastTs = now
                 thread.unread = 0
             }
+            scheduleSave()
             BridgeService.addLog("Balas ke ${thread.name}: OK")
             "OK|Terkirim"
         } catch (e: Exception) {
@@ -311,5 +522,9 @@ object WaNotificationStore {
             threads.clear()
             _chatCount.value = 0
         }
+        ioExecutor.execute {
+            try { historyFile?.delete() } catch (_: Exception) {}
+        }
+        BridgeService.addLog("Semua riwayat lokal dihapus")
     }
 }

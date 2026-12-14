@@ -122,6 +122,7 @@ fun SmartwatchBridgeScreen(modifier: Modifier = Modifier) {
     ) { refreshChecks() }
 
     DisposableEffect(lifecycleOwner) {
+        WaNotificationStore.init(context)
         refreshChecks()
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -234,16 +235,28 @@ fun SmartwatchBridgeScreen(modifier: Modifier = Modifier) {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        OutlinedButton(
-            onClick = {
-                val discIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
-                }
-                context.startActivity(discIntent)
-            },
-            modifier = Modifier.fillMaxWidth()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("Buat Terlihat di Scan BT (120 dtk)")
+            OutlinedButton(
+                onClick = {
+                    val discIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
+                    }
+                    context.startActivity(discIntent)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Terlihat BT (120d)", fontSize = 12.sp)
+            }
+
+            OutlinedButton(
+                onClick = { WaNotificationStore.clearAll() },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Hapus Riwayat", fontSize = 12.sp)
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

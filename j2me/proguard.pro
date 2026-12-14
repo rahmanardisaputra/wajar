@@ -2,6 +2,7 @@
 -outjars dist/NokiaWA.jar
 -libraryjars lib/cldcapi11.jar
 -libraryjars lib/midpapi20.jar
+-libraryjars build/mmapi.jar
 
 -microedition
 -target 1.3

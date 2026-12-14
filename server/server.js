@@ -17,7 +17,7 @@ const {
 const PORT = Number(process.env.PORT || 3000);
 const AUTH_PIN = String(process.env.AUTH_PIN || '1234');
 const CHAT_TTL_MS = Number(process.env.CHAT_TTL_HOURS || 6) * 60 * 60 * 1000;
-const MEDIA_TTL_MS = 5 * 60 * 1000; // Hapus foto dari disk setelah 5 menit
+const MEDIA_TTL_MS = 5 * 60 * 1000; // Hapus media dari disk setelah 5 menit
 
 const AUTH_DIR = path.join(__dirname, 'auth_info');
 const CONTACTS_PATH = path.join(__dirname, 'contacts.json');
@@ -28,6 +28,7 @@ const J2ME_DIST_DIR = path.join(__dirname, '..', 'j2me', 'dist');
 const MAX_CHATS = 100;
 const MAX_MSGS_PER_CHAT = 50;
 const MAX_TEXT_LEN = 300;
+const MAX_RAW_MEDIA_REFS = 25;
 
 // Kunci enkripsi ChaCha20 + HMAC-SHA256 diturunkan dari AUTH_PIN
 const ENC_KEY = crypto.createHash('sha256').update('NOKIAWA-ENC-V1:' + AUTH_PIN, 'utf8').digest();
@@ -134,6 +135,79 @@ function decryptPacket(pktBuf) {
 }
 
 // ============================================================
+// Penerjemah Emoji 2-Arah (WA <-> Nokia X2-02 ASCII)
+// ============================================================
+const EMOJI_TO_ASCII = [
+  ['😂', '[ngakak]'], ['🤣', '[ngakak]'], ['😹', '[ngakak]'],
+  ['😭', '[nangis]'], ['😢', ':('], ['😥', ':('], ['😔', ':('], ['😞', ':('], ['🥺', ':('],
+  ['😀', ':D'], ['😃', ':D'], ['😄', ':D'], ['😁', ':D'], ['😆', 'xD'], ['😅', ':)'],
+  ['😊', ':)'], ['🙂', ':)'], ['☺️', ':)'], ['☺', ':)'], ['😌', ':)'], ['🤗', ':)'],
+  ['😉', ';)'], ['😜', ';P'], ['😛', ':P'], ['😝', 'xP'], ['😋', ':P'],
+  ['😍', '<3'], ['🥰', '<3'], ['😘', ':*'], ['😗', ':*'], ['😚', ':*'],
+  ['😎', 'B)'], ['🤓', 'B)'], ['🤔', '[mikir]'], ['🤨', '[hmm]'], ['😐', ':|'], ['😑', '-_-'],
+  ['🙄', '[hmm]'], ['😏', ';)'], ['😬', ':S'], ['😮', ':O'], ['😯', ':O'], ['😲', ':O'], ['😱', ':O'], ['🤯', '[kaget]'],
+  ['😴', '[ngantuk]'], ['🥱', '[ngantuk]'], ['🤒', '[sakit]'], ['🤕', '[sakit]'], ['🤢', '[mual]'], ['🤧', '[flu]'],
+  ['😡', '>:('], ['😠', '>:('], ['🤬', '>:('], ['😤', '>:('],
+  ['😇', 'O:)'], ['🥳', '[selamat]'], ['🫡', '[siap]'], ['🤫', '[ssst]'], ['🤭', '[hehe]'],
+  ['🙏', '(pray)'], ['🤲', '(doa)'], ['🙌', '[hore]'], ['👏', '[tepuk]'],
+  ['👍', '(y)'], ['👎', '(n)'], ['👌', '[ok]'], ['✌️', '[peace]'], ['✌', '[peace]'],
+  ['🤞', '[semoga]'], ['🤝', '[deal]'], ['💪', '[semangat]'], ['👋', '[halo]'],
+  ['👆', '[atas]'], ['👇', '[bawah]'], ['👉', '->'], ['👈', '<-'], ['👀', '[lihat]'],
+  ['❤️', '<3'], ['❤', '<3'], ['🧡', '<3'], ['💛', '<3'], ['💚', '<3'], ['💙', '<3'], ['💜', '<3'], ['🖤', '<3'], ['🤍', '<3'], ['💖', '<3'], ['💕', '<3'], ['💗', '<3'], ['💓', '<3'], ['💞', '<3'],
+  ['💔', '</3'], ['💋', ':*'], ['🔥', '[api]'], ['💯', '[100]'],
+  ['🎉', '[selamat]'], ['🎊', '[selamat]'], ['🎂', '[ultah]'], ['🎁', '[kado]'], ['🏆', '[juara]'],
+  ['✅', '[v]'], ['✔️', '[v]'], ['✔', '[v]'], ['☑️', '[v]'], ['❌', '[x]'], ['❎', '[x]'],
+  ['⚠️', '[!]'], ['⚠', '[!]'], ['❗', '[!]'], ['❓', '[?]'], ['⭐', '[*]'], ['🌟', '[*]'], ['✨', '[*]'],
+  ['☕', '[kopi]'], ['🍵', '[teh]'], ['🍔', '[makan]'], ['🍕', '[makan]'], ['🍜', '[makan]'], ['🍚', '[makan]'], ['🍽️', '[makan]'],
+  ['🚗', '[mobil]'], ['🚕', '[mobil]'], ['🛵', '[motor]'], ['🏍️', '[motor]'], ['✈️', '[pesawat]'], ['✈', '[pesawat]'],
+  ['🏠', '[rumah]'], ['🏢', '[kantor]'], ['🕌', '[masjid]'], ['🏥', '[RS]'],
+  ['📞', '[telp]'], ['☎️', '[telp]'], ['📱', '[HP]'], ['💻', '[laptop]'], ['📷', '[foto]'], ['📸', '[foto]'],
+  ['🎵', '[musik]'], ['🎶', '[musik]'], ['🎤', '[mic]'], ['🎧', '[musik]'],
+  ['💰', '[uang]'], ['💵', '[uang]'], ['💸', '[uang]'], ['📄', '[file]'], ['📌', '[pin]'], ['📍', '[lokasi]'],
+  ['⏰', '[jam]'], ['⏳', '[tunggu]'], ['☀️', '[cerah]'], ['☀', '[cerah]'], ['🌧️', '[hujan]'], ['☔', '[hujan]'], ['🌙', '[malam]'],
+  ['🌸', '[bunga]'], ['🌹', '[bunga]'], ['🌺', '[bunga]']
+];
+
+const ASCII_TO_EMOJI = [
+  ['(pray)', '🙏'], [':pray:', '🙏'], ['(doa)', '🤲'], [':doa:', '🤲'],
+  ['(y)', '👍'], ['(Y)', '👍'], ['(n)', '👎'], ['(N)', '👎'],
+  ['</3', '💔'], ['<3', '❤️'],
+  [':ngakak:', '😂'], [':nangis:', '😭'], [':api:', '🔥'], [':ok:', '👌'], [':siap:', '🫡'], [':halo:', '👋'],
+  ['>:(', '😡'], ['O:)', '😇'], ['B)', '😎'],
+  [':D', '😄'], ['xD', '😆'], [':)', '😊'], [';)', '😉'], [':(', '😢'], [':*', '😘'], [':P', '😛'], [':O', '😮']
+];
+
+function emojiToNokia(str) {
+  if (!str) return '';
+  let s = String(str);
+  // Buang skin tone modifiers & zero-width joiners agar variasi emoji ikut cocok
+  s = s.replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '');
+  for (const [emo, rep] of EMOJI_TO_ASCII) {
+    if (s.includes(emo)) {
+      s = s.split(emo).join(rep);
+    }
+  }
+  s = s.replace(/[\uFE0E\uFE0F\u200D]/g, '');
+  // Sisa emoji Unicode tak dikenal -> [emoji] agar tidak muncul kotak [][] di Nokia
+  s = s.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2300}-\u{23FF}]+/gu, '[emoji]');
+  return s;
+}
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function nokiaToEmoji(str) {
+  if (!str) return '';
+  let s = String(str);
+  for (const [token, emo] of ASCII_TO_EMOJI) {
+    const re = new RegExp(`(^|\\s)${escapeRegex(token)}(?=\\s|$|[.,!?])`, 'g');
+    s = s.replace(re, `$1${emo}`);
+  }
+  return s;
+}
+
+// ============================================================
 // Rate Limiter per IP (blokir 15 menit setelah 5x gagal)
 // ============================================================
 const failTracker = new Map(); // ip -> { count, resetAt }
@@ -183,7 +257,7 @@ function safePinEqual(candidate) {
 // ============================================================
 const app = express();
 app.use(express.urlencoded({ extended: true }));
-app.use('/j2me/rpc', express.raw({ type: '*/*', limit: '64kb' }));
+app.use('/j2me/rpc', express.raw({ type: '*/*', limit: '512kb' }));
 
 process.on('unhandledRejection', (err) => {
   console.error('[WA Warn] Unhandled rejection:', err?.message || err);
@@ -202,16 +276,29 @@ let reconnectTimer = null;
 let cachedVersion = null;
 let groupsFetched = false;
 
+// Event sync (Long-Polling notifikasi real-time untuk Nokia 2G)
+let eventSeq = 1;
+let lastEvent = { seq: 1, jid: '', name: '', preview: '' };
+const syncWaiters = new Set();
+
+function notifySyncWaiters() {
+  for (const wake of syncWaiters) {
+    try { wake(); } catch (_) {}
+  }
+  syncWaiters.clear();
+}
+
 // Disk HANYA menyimpan nama kontak/alias (contacts.json) — TIDAK menyimpan isi chat!
 const contacts = new Map();       // jid -> name otomatis WA/grup
 const customContacts = new Map(); // jid -> alias manual user
 // RAM-only untuk daftar chat & riwayat pesan (ephemeral + TTL)
 const chats = new Map();          // jid -> { id, name, lastMsg, lastTs, unread }
-const messages = new Map();       // jid -> Array<{ id, fromMe, sender, text, ts, mediaId }>
+const messages = new Map();       // jid -> Array<{ id, fromMe, sender, text, ts, mediaId, mediaType }>
+// Referensi media sementara (RAM-only, max 25 item, TTL 5 mnt) untuk transcode video/audio on-demand
+const rawMediaRefs = new Map();   // mediaId -> { msg, kind, addedAt }
 let saveContactsTimer = null;
 
 function loadContactsOnly() {
-  // Migrasi satu kali jika masih ada db.json lama: ambil customContacts saja, lalu hapus db.json!
   if (fs.existsSync(LEGACY_DB_PATH)) {
     try {
       const legacy = JSON.parse(fs.readFileSync(LEGACY_DB_PATH, 'utf8'));
@@ -262,7 +349,7 @@ function scheduleSaveContacts() {
 
 loadContactsOnly();
 
-// Pembersih RAM TTL (hapus pesan lama dari RAM setiap 10 menit)
+// Pembersih RAM TTL (hapus pesan lama & referensi media setiap 2 menit)
 setInterval(() => {
   const cutoffSec = Math.floor((Date.now() - CHAT_TTL_MS) / 1000);
   for (const [jid, list] of messages.entries()) {
@@ -275,13 +362,18 @@ setInterval(() => {
       messages.set(jid, kept);
     }
   }
-}, 10 * 60 * 1000);
+  const mediaCutoff = Date.now() - MEDIA_TTL_MS;
+  for (const [id, ref] of rawMediaRefs.entries()) {
+    if (ref.addedAt < mediaCutoff) rawMediaRefs.delete(id);
+  }
+}, 2 * 60 * 1000);
 
 function sanitize(str, maxLen = MAX_TEXT_LEN) {
   if (!str) return '';
-  let s = String(str)
+  let s = emojiToNokia(String(str))
     .replace(/\|/g, '/')
     .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
   if (s.length > maxLen) {
     s = s.substring(0, maxLen - 3) + '...';
@@ -308,6 +400,17 @@ function getDisplayName(jid) {
   return bare;
 }
 
+function getUnreadCounts() {
+  let privUnread = 0;
+  let grpUnread = 0;
+  for (const ch of chats.values()) {
+    const u = Number(ch.unread || 0);
+    if (ch.id.endsWith('@g.us')) grpUnread += u;
+    else privUnread += u;
+  }
+  return { privUnread, grpUnread };
+}
+
 function unwrapMessage(m) {
   let cur = m;
   for (let i = 0; i < 5 && cur; i++) {
@@ -323,38 +426,68 @@ function unwrapMessage(m) {
   return cur;
 }
 
-function extractMessageText(msg) {
-  if (!msg || !msg.message) return '';
-  const m = unwrapMessage(msg.message);
+function extractBodyTextOnly(m) {
   if (!m) return '';
   if (m.protocolMessage || m.senderKeyDistributionMessage) return '';
   if (m.conversation) return m.conversation;
   if (m.extendedTextMessage && m.extendedTextMessage.text) return m.extendedTextMessage.text;
   if (m.imageMessage) return m.imageMessage.caption ? `[Foto] ${m.imageMessage.caption}` : '[Foto]';
-  if (m.videoMessage) return m.videoMessage.caption ? `[Video] ${m.videoMessage.caption}` : '[Video]';
-  if (m.audioMessage) return '[Voice Note]';
+  if (m.videoMessage) {
+    const sec = m.videoMessage.seconds ? ` ${m.videoMessage.seconds}d` : '';
+    return m.videoMessage.caption ? `[Video${sec}] ${m.videoMessage.caption}` : `[Video${sec}]`;
+  }
+  if (m.audioMessage) {
+    const sec = m.audioMessage.seconds ? ` ${m.audioMessage.seconds}d` : '';
+    return `[VN${sec}]`;
+  }
   if (m.documentMessage) return `[File: ${m.documentMessage.fileName || 'dokumen'}]`;
   if (m.stickerMessage) return '[Stiker]';
-  if (m.locationMessage) return '[Lokasi]';
-  if (m.contactMessage) return '[Kontak]';
+  if (m.locationMessage) {
+    const loc = m.locationMessage.name || m.locationMessage.address || '';
+    if (loc) return `[Lokasi: ${loc}]`;
+    const lat = m.locationMessage.degreesLatitude;
+    const lng = m.locationMessage.degreesLongitude;
+    if (typeof lat === 'number' && typeof lng === 'number') {
+      return `[Lokasi: ${lat.toFixed(4)},${lng.toFixed(4)}]`;
+    }
+    return '[Lokasi]';
+  }
+  if (m.contactMessage) return `[Kontak: ${m.contactMessage.displayName || 'kartu'}]`;
   if (m.reactionMessage) return m.reactionMessage.text ? `[Reaksi ${m.reactionMessage.text}]` : '';
   return '';
 }
 
-function compressImageToJpeg(buf, outPath) {
+function extractMessageText(msg) {
+  if (!msg || !msg.message) return '';
+  const m = unwrapMessage(msg.message);
+  if (!m) return '';
+  const body = extractBodyTextOnly(m);
+  if (!body) return '';
+
+  const ctx = m.extendedTextMessage?.contextInfo ||
+    m.imageMessage?.contextInfo ||
+    m.videoMessage?.contextInfo ||
+    m.audioMessage?.contextInfo ||
+    m.stickerMessage?.contextInfo;
+  if (ctx && ctx.quotedMessage) {
+    const qBody = extractBodyTextOnly(unwrapMessage(ctx.quotedMessage));
+    if (qBody) {
+      const shortQ = sanitize(qBody, 34);
+      return `> ${shortQ} // ${body}`;
+    }
+  }
+  return body;
+}
+
+// ============================================================
+// Konversi Media untuk Nokia X2-02 (ImageMagick + FFmpeg)
+// ============================================================
+function runExec(bin, args, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
-    const tmpIn = outPath + '.tmp';
-    fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
-    execFile(
-      'convert',
-      [tmpIn, '-auto-orient', '-resize', '160x160>', '-strip', '-interlace', 'none', '-quality', '35', outPath],
-      (err) => {
-        try { fs.unlinkSync(tmpIn); } catch (_) {}
-        if (err) return reject(err);
-        try { fs.chmodSync(outPath, 0o600); } catch (_) {}
-        resolve();
-      }
-    );
+    execFile(bin, args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+      if (err) return reject(new Error(`${bin} error: ${err.message || stderr}`));
+      resolve({ stdout, stderr });
+    });
   });
 }
 
@@ -366,26 +499,181 @@ function scheduleDeleteMedia(filePath, delayMs) {
   }, delayMs);
 }
 
-async function maybeDownloadImage(msg, record) {
+async function compressImageToJpeg(buf, outPath, size = '160x160>', quality = '35') {
+  const tmpIn = outPath + '.tmp';
+  fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
+  try {
+    await runExec('convert', [
+      `${tmpIn}[0]`, '-auto-orient', '-background', 'white', '-flatten',
+      '-resize', size, '-strip', '-interlace', 'none', '-quality', quality, outPath
+    ], 15000);
+    try { fs.chmodSync(outPath, 0o600); } catch (_) {}
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+  }
+}
+
+async function convertAudioToMp3(buf, outPath) {
+  const tmpIn = outPath + '.in';
+  fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
+  try {
+    // MP3 mono 16kHz 16kbps: 15 detik cuma ~30 KB, jernih & native di Nokia X2-02
+    await runExec('ffmpeg', [
+      '-y', '-i', tmpIn, '-t', '60', '-vn',
+      '-ac', '1', '-ar', '16000', '-c:a', 'libmp3lame', '-b:a', '16k',
+      outPath
+    ], 25000);
+    try { fs.chmodSync(outPath, 0o600); } catch (_) {}
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+  }
+}
+
+async function convertNokiaAudioToOggOpus(buf, extHint) {
+  const stamp = `${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const safeExt = (extHint === 'wav' || extHint === 'mp3' || extHint === 'amr') ? extHint : 'amr';
+  const tmpIn = path.join(MEDIA_DIR, `up_${stamp}.${safeExt}`);
+  const tmpOut = path.join(MEDIA_DIR, `up_${stamp}.ogg`);
+  fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
+  try {
+    await runExec('ffmpeg', [
+      '-y', '-i', tmpIn, '-vn',
+      '-ac', '1', '-ar', '16000', '-c:a', 'libopus', '-b:a', '16k', '-application', 'voip',
+      tmpOut
+    ], 20000);
+    return fs.readFileSync(tmpOut);
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+    try { fs.unlinkSync(tmpOut); } catch (_) {}
+  }
+}
+
+async function convertVideoTo3gp(buf, outPath) {
+  const tmpIn = outPath + '.in';
+  fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
+  try {
+    // 176x144 (QCIF) MPEG4 + AAC 16k mono, maks 18 detik & ~185 KB -> muat RAM & 2G Nokia X2-02
+    await runExec('ffmpeg', [
+      '-y', '-i', tmpIn, '-t', '18',
+      '-vf', 'scale=176:144:force_original_aspect_ratio=decrease,pad=176:144:(ow-iw)/2:(oh-ih)/2',
+      '-r', '10', '-c:v', 'mpeg4', '-b:v', '52k',
+      '-c:a', 'aac', '-ac', '1', '-ar', '16000', '-b:a', '16k',
+      '-movflags', '+faststart', '-fs', '190000',
+      '-f', '3gp', outPath
+    ], 45000);
+    try { fs.chmodSync(outPath, 0o600); } catch (_) {}
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+  }
+}
+
+async function extractVideoThumbJpeg(buf, outPath) {
+  const tmpIn = outPath + '.vin';
+  fs.writeFileSync(tmpIn, buf, { mode: 0o600 });
+  try {
+    await runExec('ffmpeg', [
+      '-y', '-i', tmpIn, '-vframes', '1',
+      '-vf', 'scale=160:120:force_original_aspect_ratio=decrease',
+      '-q:v', '9', outPath
+    ], 20000);
+    try { fs.chmodSync(outPath, 0o600); } catch (_) {}
+  } finally {
+    try { fs.unlinkSync(tmpIn); } catch (_) {}
+  }
+}
+
+function storeRawMediaRef(mediaId, msg, kind) {
+  rawMediaRefs.set(mediaId, { msg, kind, addedAt: Date.now() });
+  while (rawMediaRefs.size > MAX_RAW_MEDIA_REFS) {
+    const firstKey = rawMediaRefs.keys().next().value;
+    if (firstKey) rawMediaRefs.delete(firstKey);
+    else break;
+  }
+}
+
+async function maybePrepareMedia(msg, record) {
   const m = unwrapMessage(msg.message);
-  if (!m || !m.imageMessage) return;
-  if (!m.imageMessage.mediaKey || m.imageMessage.mediaKey.length === 0) return;
+  if (!m) return;
   const mediaId = (msg.key.id || String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, '');
-  const outPath = path.join(MEDIA_DIR, `${mediaId}.jpg`);
-  if (fs.existsSync(outPath)) {
+  if (!mediaId) return;
+
+  // 1. Foto
+  if (m.imageMessage && m.imageMessage.mediaKey && m.imageMessage.mediaKey.length > 0) {
+    const outPath = path.join(MEDIA_DIR, `${mediaId}.jpg`);
     record.mediaId = mediaId;
+    record.mediaType = 'I';
+    if (fs.existsSync(outPath)) return;
+    try {
+      const buf = await downloadMediaMessage({ ...msg, message: m }, 'buffer', {});
+      await compressImageToJpeg(buf, outPath, '160x160>', '35');
+      scheduleDeleteMedia(outPath, MEDIA_TTL_MS);
+      const sz = fs.statSync(outPath).size;
+      console.log(`[MEDIA] Foto dikompres (${sz} bytes), auto-hapus 5 mnt.`);
+    } catch (e) {
+      console.error('[MEDIA] Gagal kompres foto:', e.message);
+    }
     return;
   }
-  try {
-    const unwrappedMsg = { ...msg, message: m };
-    const buf = await downloadMediaMessage(unwrappedMsg, 'buffer', {});
-    await compressImageToJpeg(buf, outPath);
+
+  // 2. Stiker (WebP -> JPEG mini)
+  if (m.stickerMessage && m.stickerMessage.mediaKey && m.stickerMessage.mediaKey.length > 0) {
+    const outPath = path.join(MEDIA_DIR, `${mediaId}.jpg`);
     record.mediaId = mediaId;
-    scheduleDeleteMedia(outPath, MEDIA_TTL_MS);
-    const sz = fs.statSync(outPath).size;
-    console.log(`[MEDIA] Gambar dikompres (${sz} bytes), otomatis terhapus dalam 5 menit.`);
-  } catch (e) {
-    console.error('[MEDIA] Gagal kompres gambar:', e.message);
+    record.mediaType = 'I';
+    if (fs.existsSync(outPath)) return;
+    try {
+      const buf = await downloadMediaMessage({ ...msg, message: m }, 'buffer', {});
+      await compressImageToJpeg(buf, outPath, '128x128>', '45');
+      scheduleDeleteMedia(outPath, MEDIA_TTL_MS);
+      const sz = fs.statSync(outPath).size;
+      console.log(`[MEDIA] Stiker dikonversi (${sz} bytes), auto-hapus 5 mnt.`);
+    } catch (e) {
+      console.error('[MEDIA] Gagal konversi stiker:', e.message);
+    }
+    return;
+  }
+
+  // 3. Voice Note / Audio (OGG Opus -> MP3 16k mono)
+  if (m.audioMessage && m.audioMessage.mediaKey && m.audioMessage.mediaKey.length > 0) {
+    const outPath = path.join(MEDIA_DIR, `${mediaId}.mp3`);
+    record.mediaId = mediaId;
+    record.mediaType = 'A';
+    storeRawMediaRef(mediaId, { ...msg, message: m }, 'A');
+    if (fs.existsSync(outPath)) return;
+    try {
+      const buf = await downloadMediaMessage({ ...msg, message: m }, 'buffer', {});
+      await convertAudioToMp3(buf, outPath);
+      scheduleDeleteMedia(outPath, MEDIA_TTL_MS);
+      const sz = fs.statSync(outPath).size;
+      console.log(`[MEDIA] VN -> MP3 (${sz} bytes), auto-hapus 5 mnt.`);
+    } catch (e) {
+      console.error('[MEDIA] Gagal konversi VN:', e.message);
+    }
+    return;
+  }
+
+  // 4. Video (simpan thumbnail cepat + ref on-demand untuk transcode 3GP saat diminta Nokia)
+  if (m.videoMessage && m.videoMessage.mediaKey && m.videoMessage.mediaKey.length > 0) {
+    const thumbPath = path.join(MEDIA_DIR, `${mediaId}.jpg`);
+    record.mediaId = mediaId;
+    record.mediaType = 'V';
+    storeRawMediaRef(mediaId, { ...msg, message: m }, 'V');
+    if (fs.existsSync(thumbPath)) return;
+    try {
+      if (m.videoMessage.jpegThumbnail && m.videoMessage.jpegThumbnail.length > 0) {
+        const tBuf = Buffer.from(m.videoMessage.jpegThumbnail);
+        await compressImageToJpeg(tBuf, thumbPath, '160x120>', '45');
+        scheduleDeleteMedia(thumbPath, MEDIA_TTL_MS);
+        console.log(`[MEDIA] Thumbnail video siap (${fs.statSync(thumbPath).size} bytes).`);
+      } else {
+        const buf = await downloadMediaMessage({ ...msg, message: m }, 'buffer', {});
+        await extractVideoThumbJpeg(buf, thumbPath);
+        scheduleDeleteMedia(thumbPath, MEDIA_TTL_MS);
+        console.log(`[MEDIA] Frame video diekstrak (${fs.statSync(thumbPath).size} bytes).`);
+      }
+    } catch (e) {
+      console.error('[MEDIA] Gagal buat thumbnail video:', e.message);
+    }
   }
 }
 
@@ -429,13 +717,15 @@ function upsertMessage(msg, isLive = false) {
   const msgId = msg.key.id || `${ts}_${list.length}`;
   if (list.some((x) => x.id === msgId)) return;
 
+  const cleanText = sanitize(text, MAX_TEXT_LEN);
   const record = {
     id: msgId,
     fromMe,
     sender: sanitize(sender, 40),
-    text: sanitize(text, MAX_TEXT_LEN),
+    text: cleanText,
     ts,
-    mediaId: ''
+    mediaId: '',
+    mediaType: ''
   };
   list.push(record);
   if (list.length > MAX_MSGS_PER_CHAT) {
@@ -444,7 +734,8 @@ function upsertMessage(msg, isLive = false) {
 
   const existingChat = chats.get(jid) || { id: jid, name: getDisplayName(jid), lastMsg: '', lastTs: 0, unread: 0 };
   if (ts >= existingChat.lastTs) {
-    existingChat.lastMsg = sanitize(text, 60);
+    const previewPrefix = fromMe ? 'Anda: ' : (jid.endsWith('@g.us') ? `${record.sender}: ` : '');
+    existingChat.lastMsg = sanitize(`${previewPrefix}${text}`, 60);
     existingChat.lastTs = ts;
   }
   if (isLive && !fromMe) {
@@ -461,7 +752,18 @@ function upsertMessage(msg, isLive = false) {
     }
   }
 
-  maybeDownloadImage(msg, record);
+  maybePrepareMedia(msg, record);
+
+  if (isLive && !fromMe) {
+    eventSeq++;
+    lastEvent = {
+      seq: eventSeq,
+      jid,
+      name: sanitize(getDisplayName(jid), 30),
+      preview: sanitize(text, 40)
+    };
+    notifySyncWaiters();
+  }
 }
 
 function scheduleReconnect(delayMs = 4000) {
@@ -519,7 +821,6 @@ async function startWhatsApp() {
       waDetail = 'Scan QR di NokiaWA atau pakai Kode 8 Digit';
       latestQrString = qr;
       try {
-        // Render QR hitam-putih tajam 200x200 PNG untuk layar 240x320 Nokia X2-02
         latestQrPng = await QRCode.toBuffer(qr, {
           type: 'png',
           width: 200,
@@ -665,12 +966,10 @@ function requireBasicAuth(req, res, next) {
   next();
 }
 
-// Health check minimal (tanpa membocorkan nomor WA)
 app.get('/', (req, res) => {
   res.type('text/plain; charset=utf-8').send('OK');
 });
 
-// Halaman Web Kontak dilindungi Basic Auth (Password = AUTH_PIN)
 app.get('/contacts', requireBasicAuth, (req, res) => {
   const allIds = new Set([...chats.keys(), ...contacts.keys(), ...customContacts.keys()]);
   let rows = '';
@@ -746,14 +1045,66 @@ app.get('/download/NokiaWA.jar', requireBasicAuth, (req, res) => {
 
 // ============================================================
 // Endpoint Tunggal Terenkripsi ChaCha20 + HMAC-SHA256
+// Mendukung perintah teks & upload biner (SENDVN / SENDIMG)
 // ============================================================
-async function handleRpcCommand(cmdLine) {
-  const parts = cmdLine.split('|');
+async function resolveTargetJid(rawInput) {
+  let jid = normalizeJid(rawInput);
+  if (!jid) return { error: 'Tujuan kosong' };
+  if (jid.endsWith('@s.whatsapp.net') && !chats.has(jid)) {
+    const [check] = await sock.onWhatsApp(jid.split('@')[0]);
+    if (!check || !check.exists) {
+      return { error: 'Nomor tidak terdaftar di WA' };
+    }
+    jid = check.jid;
+  }
+  return { jid };
+}
+
+async function handleRpcPacket(plainBuf, req) {
+  const nlIdx = plainBuf.indexOf(0x0A); // '\n'
+  const headerLine = (nlIdx >= 0 ? plainBuf.subarray(0, nlIdx) : plainBuf).toString('utf8').trim();
+  const binaryBody = nlIdx >= 0 ? plainBuf.subarray(nlIdx + 1) : Buffer.alloc(0);
+
+  const parts = headerLine.split('|');
   const cmd = (parts[0] || '').trim().toUpperCase();
 
   if (cmd === 'STATUS') {
     const info = waState === 'connected' ? sanitize(waUser, 60) : sanitize(waDetail || waState, 60);
-    return Buffer.from(`OK|${waState}|${info}`, 'utf8');
+    return Buffer.from(`OK|${waState}|${info}|${eventSeq}`, 'utf8');
+  }
+
+  if (cmd === 'SYNC') {
+    const clientSeq = Number(parts[1] || 0);
+    const waitSec = Math.max(0, Math.min(25, Number(parts[2] || 20)));
+    const buildSyncReply = (hasNew) => {
+      const { privUnread, grpUnread } = getUnreadCounts();
+      if (hasNew) {
+        return Buffer.from(
+          `OK|${eventSeq}|1|${lastEvent.jid}|${lastEvent.name}|${privUnread}|${grpUnread}`,
+          'utf8'
+        );
+      }
+      return Buffer.from(`OK|${eventSeq}|0|||${privUnread}|${grpUnread}`, 'utf8');
+    };
+
+    if (clientSeq <= 0) return buildSyncReply(false);
+    if (eventSeq > clientSeq) return buildSyncReply(true);
+    if (waitSec === 0) return buildSyncReply(false);
+
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        syncWaiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, waitSec * 1000);
+      syncWaiters.add(finish);
+      if (req) req.once('close', finish);
+    });
+    return buildSyncReply(eventSeq > clientSeq);
   }
 
   if (cmd === 'CHATS') {
@@ -761,15 +1112,8 @@ async function handleRpcCommand(cmdLine) {
     const page = Math.max(1, Number(parts[2] || 1));
     const limit = Math.max(1, Math.min(20, Number(parts[3] || 6)));
 
-    let privUnread = 0;
-    let grpUnread = 0;
+    const { privUnread, grpUnread } = getUnreadCounts();
     const all = Array.from(chats.values());
-    for (const ch of all) {
-      const u = Number(ch.unread || 0);
-      if (ch.id.endsWith('@g.us')) grpUnread += u;
-      else privUnread += u;
-    }
-
     let filtered = all;
     if (tab === 'chat') filtered = all.filter((ch) => !ch.id.endsWith('@g.us'));
     else if (tab === 'group') filtered = all.filter((ch) => ch.id.endsWith('@g.us'));
@@ -780,7 +1124,7 @@ async function handleRpcCommand(cmdLine) {
     const start = (safePage - 1) * limit;
     const slice = filtered.slice(start, start + limit);
 
-    const lines = [`OK|${slice.length}|${safePage}|${totalPages}|${privUnread}|${grpUnread}`];
+    const lines = [`OK|${slice.length}|${safePage}|${totalPages}|${privUnread}|${grpUnread}|${eventSeq}`];
     for (const ch of slice) {
       const name = sanitize(getDisplayName(ch.id), 30);
       const timeStr = formatTime(ch.lastTs);
@@ -820,12 +1164,13 @@ async function handleRpcCommand(cmdLine) {
     const list = all.slice(start, end);
     const hasMore = start > 0 ? 1 : 0;
 
-    const lines = [`OK|${list.length}|${hasMore}`];
+    const lines = [`OK|${list.length}|${hasMore}|${eventSeq}`];
     for (const m of list) {
       const meFlag = m.fromMe ? '1' : '0';
       const mediaId = m.mediaId || '';
+      const mediaType = m.mediaType || (mediaId ? 'I' : '');
       const senderName = m.fromMe ? 'Saya' : sanitize(m.sender || getDisplayName(jid), 30);
-      lines.push(`${meFlag}|${senderName}|${formatTime(m.ts)}|${m.text}|${mediaId}`);
+      lines.push(`${meFlag}|${senderName}|${formatTime(m.ts)}|${m.text}|${mediaId}|${mediaType}`);
     }
     return Buffer.from(lines.join('\n'), 'utf8');
   }
@@ -834,18 +1179,13 @@ async function handleRpcCommand(cmdLine) {
     if (waState !== 'connected' || !sock) {
       return Buffer.from('ERR|WA belum terhubung', 'utf8');
     }
-    let jid = normalizeJid(parts[1] || '');
-    const text = parts.slice(2).join('|').trim();
-    if (!jid || !text) return Buffer.from('ERR|Tujuan atau pesan kosong', 'utf8');
+    const rawText = parts.slice(2).join('|').trim();
+    if (!rawText) return Buffer.from('ERR|Pesan kosong', 'utf8');
+    const target = await resolveTargetJid(parts[1] || '');
+    if (target.error) return Buffer.from(`ERR|${target.error}`, 'utf8');
     try {
-      if (jid.endsWith('@s.whatsapp.net')) {
-        const [check] = await sock.onWhatsApp(jid.split('@')[0]);
-        if (!check || !check.exists) {
-          return Buffer.from('ERR|Nomor tidak terdaftar di WA', 'utf8');
-        }
-        jid = check.jid;
-      }
-      const sent = await sock.sendMessage(jid, { text });
+      const text = nokiaToEmoji(rawText);
+      const sent = await sock.sendMessage(target.jid, { text });
       upsertMessage(sent, false);
       return Buffer.from('OK|Terkirim', 'utf8');
     } catch (err) {
@@ -854,12 +1194,100 @@ async function handleRpcCommand(cmdLine) {
     }
   }
 
+  if (cmd === 'SENDVN') {
+    if (waState !== 'connected' || !sock) {
+      return Buffer.from('ERR|WA belum terhubung', 'utf8');
+    }
+    if (!binaryBody || binaryBody.length < 32) {
+      return Buffer.from('ERR|Rekaman suara terlalu pendek', 'utf8');
+    }
+    const target = await resolveTargetJid(parts[1] || '');
+    if (target.error) return Buffer.from(`ERR|${target.error}`, 'utf8');
+    const extHint = (parts[2] || 'amr').toLowerCase();
+    try {
+      const oggBuf = await convertNokiaAudioToOggOpus(binaryBody, extHint);
+      const sent = await sock.sendMessage(target.jid, {
+        audio: oggBuf,
+        mimetype: 'audio/ogg; codecs=opus',
+        ptt: true
+      });
+      upsertMessage(sent, false);
+      return Buffer.from('OK|VN Terkirim', 'utf8');
+    } catch (err) {
+      console.error('Gagal kirim VN:', err?.message || err);
+      return Buffer.from(`ERR|${sanitize(err?.message || 'Gagal kirim VN', 60)}`, 'utf8');
+    }
+  }
+
+  if (cmd === 'SENDIMG') {
+    if (waState !== 'connected' || !sock) {
+      return Buffer.from('ERR|WA belum terhubung', 'utf8');
+    }
+    if (!binaryBody || binaryBody.length < 100) {
+      return Buffer.from('ERR|Data foto kosong', 'utf8');
+    }
+    const target = await resolveTargetJid(parts[1] || '');
+    if (target.error) return Buffer.from(`ERR|${target.error}`, 'utf8');
+    const caption = nokiaToEmoji(parts.slice(2).join('|').trim());
+    try {
+      const payload = caption
+        ? { image: binaryBody, mimetype: 'image/jpeg', caption }
+        : { image: binaryBody, mimetype: 'image/jpeg' };
+      const sent = await sock.sendMessage(target.jid, payload);
+      upsertMessage(sent, false);
+      return Buffer.from('OK|Foto Terkirim', 'utf8');
+    } catch (err) {
+      console.error('Gagal kirim foto:', err?.message || err);
+      return Buffer.from(`ERR|${sanitize(err?.message || 'Gagal kirim foto', 60)}`, 'utf8');
+    }
+  }
+
   if (cmd === 'IMG') {
     const id = String(parts[1] || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const p = path.join(MEDIA_DIR, `${id}.jpg`);
     if (!id || !fs.existsSync(p)) return Buffer.alloc(0);
     const data = fs.readFileSync(p);
-    // Hapus file foto dari disk 60 detik setelah berhasil diunduh oleh Nokia
+    scheduleDeleteMedia(p, 60 * 1000);
+    return data;
+  }
+
+  if (cmd === 'AUD') {
+    const id = String(parts[1] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!id) return Buffer.alloc(0);
+    const p = path.join(MEDIA_DIR, `${id}.mp3`);
+    if (!fs.existsSync(p)) {
+      const ref = rawMediaRefs.get(id);
+      if (!ref || ref.kind !== 'A') return Buffer.alloc(0);
+      try {
+        const buf = await downloadMediaMessage(ref.msg, 'buffer', {});
+        await convertAudioToMp3(buf, p);
+      } catch (e) {
+        console.error('[MEDIA] On-demand VN gagal:', e.message);
+        return Buffer.alloc(0);
+      }
+    }
+    const data = fs.readFileSync(p);
+    scheduleDeleteMedia(p, 60 * 1000);
+    return data;
+  }
+
+  if (cmd === 'VID') {
+    const id = String(parts[1] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!id) return Buffer.alloc(0);
+    const p = path.join(MEDIA_DIR, `${id}.3gp`);
+    if (!fs.existsSync(p)) {
+      const ref = rawMediaRefs.get(id);
+      if (!ref || ref.kind !== 'V') return Buffer.alloc(0);
+      try {
+        const buf = await downloadMediaMessage(ref.msg, 'buffer', {});
+        await convertVideoTo3gp(buf, p);
+        console.log(`[MEDIA] Video -> 3GP on-demand (${fs.statSync(p).size} bytes).`);
+      } catch (e) {
+        console.error('[MEDIA] On-demand 3GP gagal:', e.message);
+        return Buffer.alloc(0);
+      }
+    }
+    const data = fs.readFileSync(p);
     scheduleDeleteMedia(p, 60 * 1000);
     return data;
   }
@@ -899,6 +1327,7 @@ async function handleRpcCommand(cmdLine) {
       if (fs.existsSync(AUTH_DIR)) fs.rmSync(AUTH_DIR, { recursive: true, force: true });
       chats.clear();
       messages.clear();
+      rawMediaRefs.clear();
       groupsFetched = false;
       scheduleReconnect(1500);
       return Buffer.from('OK|Sesi direset, tunggu QR baru', 'utf8');
@@ -923,16 +1352,19 @@ app.post('/j2me/rpc', async (req, res) => {
   clearAuthFail(ip);
 
   try {
-    const cmdLine = plainBuf.toString('utf8').trim();
-    const respPlain = await handleRpcCommand(cmdLine);
+    const respPlain = await handleRpcPacket(plainBuf, req);
     const respEncrypted = encryptPacket(respPlain);
-    res.status(200).setHeader('Content-Type', 'application/octet-stream');
-    res.send(respEncrypted);
+    if (!res.headersSent) {
+      res.status(200).setHeader('Content-Type', 'application/octet-stream');
+      res.send(respEncrypted);
+    }
   } catch (err) {
     console.error('[RPC] Error:', err?.message || err);
-    const errPkt = encryptPacket(Buffer.from('ERR|Server error', 'utf8'));
-    res.status(200).setHeader('Content-Type', 'application/octet-stream');
-    res.send(errPkt);
+    if (!res.headersSent) {
+      const errPkt = encryptPacket(Buffer.from('ERR|Server error', 'utf8'));
+      res.status(200).setHeader('Content-Type', 'application/octet-stream');
+      res.send(errPkt);
+    }
   }
 });
 

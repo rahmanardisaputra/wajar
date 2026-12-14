@@ -25,6 +25,22 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class BridgeService : Service() {
 
+    private class ClientSession(val socket: BluetoothSocket, val out: OutputStream) {
+        private val writeLock = Any()
+
+        fun writeUtf8(text: String): Boolean {
+            return synchronized(writeLock) {
+                try {
+                    out.write(text.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+        }
+    }
+
     companion object {
         const val ACTION_START = "com.woka.wabt.START"
         const val ACTION_STOP = "com.woka.wabt.STOP"
@@ -56,10 +72,12 @@ class BridgeService : Service() {
     private var keepRunning = false
     private var serverSocket: BluetoothServerSocket? = null
     private var acceptThread: Thread? = null
+    private val sessions = CopyOnWriteArrayList<ClientSession>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        WaNotificationStore.init(applicationContext)
         when (intent?.action) {
             ACTION_STOP -> {
                 stopBridge()
@@ -105,6 +123,26 @@ class BridgeService : Service() {
         nm.notify(NOTIF_ID, buildNotification(text))
     }
 
+    private fun broadcastPush(key: String, name: String, preview: String) {
+        if (sessions.isEmpty()) {
+            addLog("Push dilewati (Nokia tidak terhubung)")
+            return
+        }
+        addLog("Push -> Nokia (${sessions.size}): $name")
+        val line = "PUSH|MSG|$key|$name|$preview\n"
+        Thread {
+            for (s in sessions) {
+                if (!s.writeUtf8(line)) {
+                    sessions.remove(s)
+                    try { s.socket.close() } catch (_: Exception) {}
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startBridge() {
         if (keepRunning) return
@@ -120,7 +158,11 @@ class BridgeService : Service() {
         keepRunning = true
         _running.value = true
         _statusText.value = "Siap — menunggu koneksi Bluetooth Nokia"
-        addLog("Smartwatch Bridge aktif (100% lokal)")
+        addLog("Smartwatch Bridge aktif (Push + Riwayat Lokal)")
+
+        WaNotificationStore.setOnNewMessageListener { key, name, preview ->
+            broadcastPush(key, name, preview)
+        }
 
         acceptThread = Thread {
             while (keepRunning) {
@@ -151,6 +193,11 @@ class BridgeService : Service() {
         keepRunning = false
         _running.value = false
         _statusText.value = "Bridge dihentikan"
+        WaNotificationStore.setOnNewMessageListener(null)
+        for (s in sessions) {
+            try { s.socket.close() } catch (_: Exception) {}
+        }
+        sessions.clear()
         try { serverSocket?.close() } catch (_: Exception) {}
         serverSocket = null
         addLog("Bridge dihentikan")
@@ -164,12 +211,13 @@ class BridgeService : Service() {
             } catch (_: Exception) {
                 "Nokia"
             }
-            _statusText.value = "Terhubung: $devName"
+            val session = ClientSession(socket, socket.outputStream)
+            sessions.add(session)
+            _statusText.value = "Terhubung: $devName (Push aktif)"
             updateNotification("Terhubung ke $devName")
             addLog("Terhubung: $devName")
             try {
                 val reader = BufferedReader(InputStreamReader(socket.inputStream, Charsets.UTF_8))
-                val out: OutputStream = socket.outputStream
                 while (keepRunning) {
                     val line = reader.readLine() ?: break
                     val trimmed = line.trim()
@@ -177,14 +225,14 @@ class BridgeService : Service() {
                     val resp = dispatchCommand(trimmed)
                     val lines = resp.lines().let { if (it.isEmpty()) listOf("ERR|Respon kosong") else it }
                     val payload = "LEN|${lines.size}\n" + lines.joinToString("\n") + "\n"
-                    out.write(payload.toByteArray(Charsets.UTF_8))
-                    out.flush()
+                    if (!session.writeUtf8(payload)) break
                 }
             } catch (e: Exception) {
                 addLog("Terputus ($devName): ${e.message}")
             } finally {
+                sessions.remove(session)
                 try { socket.close() } catch (_: Exception) {}
-                if (keepRunning) {
+                if (keepRunning && sessions.isEmpty()) {
                     _statusText.value = "Siap — menunggu koneksi Bluetooth Nokia"
                     updateNotification("Menunggu HP Nokia / J2ME...")
                 }
@@ -227,7 +275,7 @@ class BridgeService : Service() {
             }
             "CLEAR" -> {
                 WaNotificationStore.clearAll()
-                "OK|Dibresihkan"
+                "OK|Dibersihkan"
             }
             else -> "ERR|Perintah tidak dikenal"
         }

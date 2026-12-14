@@ -5,13 +5,19 @@ import android.service.notification.StatusBarNotification
 
 class WaNotificationListener : NotificationListenerService() {
 
+    override fun onCreate() {
+        super.onCreate()
+        WaNotificationStore.init(applicationContext)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        WaNotificationStore.init(applicationContext)
         WaNotificationStore.setListenerConnected(true)
         BridgeService.addLog("Akses Notifikasi terhubung")
         try {
             activeNotifications?.forEach { sbn ->
-                WaNotificationStore.onNotificationPosted(sbn)
+                WaNotificationStore.onNotificationPosted(sbn, notifyPush = false)
             }
         } catch (_: Exception) {
         }
@@ -25,7 +31,8 @@ class WaNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn != null) {
-            WaNotificationStore.onNotificationPosted(sbn)
+            WaNotificationStore.init(applicationContext)
+            WaNotificationStore.onNotificationPosted(sbn, notifyPush = true)
         }
     }
 }
