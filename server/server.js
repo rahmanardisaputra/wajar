@@ -17,6 +17,7 @@ const {
 const PORT = Number(process.env.PORT || 3000);
 const AUTH_PIN = String(process.env.AUTH_PIN || '1234');
 const CHAT_TTL_MS = Number(process.env.CHAT_TTL_HOURS || 6) * 60 * 60 * 1000;
+const DISABLE_WEB_CONTACTS = process.env.DISABLE_WEB_CONTACTS === '1';
 const MEDIA_TTL_MS = 5 * 60 * 1000; // Hapus media dari disk setelah 5 menit
 
 const AUTH_DIR = path.join(__dirname, 'auth_info');
@@ -971,6 +972,9 @@ app.get('/', (req, res) => {
 });
 
 app.get('/contacts', requireBasicAuth, (req, res) => {
+  if (DISABLE_WEB_CONTACTS) {
+    return res.status(403).type('text/plain').send('Web /contacts dimatikan (kelola lewat NokiaWA).');
+  }
   const allIds = new Set([...chats.keys(), ...contacts.keys(), ...customContacts.keys()]);
   let rows = '';
   for (const id of allIds) {
@@ -1010,6 +1014,9 @@ app.get('/contacts', requireBasicAuth, (req, res) => {
 });
 
 app.post('/contacts', requireBasicAuth, (req, res) => {
+  if (DISABLE_WEB_CONTACTS) {
+    return res.status(403).type('text/plain').send('Web /contacts dimatikan.');
+  }
   const jid = String(req.body?.jid || '').trim();
   const name = String(req.body?.name || '').trim();
   if (jid && name) {
@@ -1136,17 +1143,46 @@ async function handleRpcPacket(plainBuf, req) {
   }
 
   if (cmd === 'CONTACTS') {
-    const allIds = new Set([...customContacts.keys(), ...contacts.keys(), ...chats.keys()]);
+    const allIds = new Set([...customContacts.keys(), ...chats.keys(), ...contacts.keys()]);
     const list = [];
     for (const id of allIds) {
       if (!id || id === 'status@broadcast') continue;
-      list.push({ id, name: sanitize(getDisplayName(id), 32) });
+      const bare = id.split('@')[0];
+      list.push({ id, name: sanitize(getDisplayName(id), 32), bare: sanitize(bare, 24) });
     }
     list.sort((a, b) => a.name.localeCompare(b.name));
-    const sliced = list.slice(0, 60);
+    const sliced = list.slice(0, 80);
     const lines = [`OK|${sliced.length}`];
-    for (const item of sliced) lines.push(`${item.id}|${item.name}`);
+    for (const item of sliced) lines.push(`${item.id}|${item.name}|${item.bare}`);
     return Buffer.from(lines.join('\n'), 'utf8');
+  }
+
+  if (cmd === 'SAVECONTACT') {
+    const rawTarget = (parts[1] || '').trim();
+    const cleanName = sanitize(parts.slice(2).join('|'), 36);
+    if (!rawTarget || !cleanName) {
+      return Buffer.from('ERR|Nomor/ID dan nama wajib diisi', 'utf8');
+    }
+    const jid = rawTarget.includes('@') ? rawTarget : normalizeJid(rawTarget);
+    if (!jid) return Buffer.from('ERR|Nomor/ID tidak valid', 'utf8');
+    customContacts.set(jid, cleanName);
+    const ch = chats.get(jid);
+    if (ch) ch.name = cleanName;
+    scheduleSaveContacts();
+    return Buffer.from(`OK|${jid}|${cleanName}`, 'utf8');
+  }
+
+  if (cmd === 'DELCONTACT') {
+    const rawTarget = (parts[1] || '').trim();
+    if (!rawTarget) return Buffer.from('ERR|ID kosong', 'utf8');
+    const jid = rawTarget.includes('@') ? rawTarget : normalizeJid(rawTarget);
+    customContacts.delete(rawTarget);
+    customContacts.delete(jid);
+    customContacts.delete(jid.split('@')[0]);
+    const ch = chats.get(jid);
+    if (ch) ch.name = getDisplayName(jid);
+    scheduleSaveContacts();
+    return Buffer.from(`OK|${getDisplayName(jid)}`, 'utf8');
   }
 
   if (cmd === 'MSGS') {

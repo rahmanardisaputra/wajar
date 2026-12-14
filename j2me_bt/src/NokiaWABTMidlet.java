@@ -108,6 +108,8 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private Command cmdSend = new Command("Kirim", Command.OK, 1);
 
     private boolean started = false;
+    private volatile int animTick = 0;
+    private volatile boolean animThreadAlive = false;
 
     protected void startApp() {
         if (!started) {
@@ -127,7 +129,66 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     }
 
     protected void destroyApp(boolean unconditional) {
+        animThreadAlive = false;
         closeBt();
+    }
+
+    private boolean needsAnimation() {
+        if (display == null) return false;
+        Displayable cur = display.getCurrent();
+        if (cur == null) return false;
+        if (cur == splashCanvas) return true;
+        if (cur == chatListCanvas && chatListCanvas.loading) return true;
+        if (cur == chatCanvas && chatCanvas.loading) return true;
+        return false;
+    }
+
+    private void ensureAnimRunning() {
+        if (animThreadAlive) return;
+        animThreadAlive = true;
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    while (animThreadAlive) {
+                        if (!needsAnimation()) {
+                            animThreadAlive = false;
+                            break;
+                        }
+                        animTick = (animTick + 1) & 0x3FFF;
+                        Displayable cur = display != null ? display.getCurrent() : null;
+                        if (cur instanceof Canvas) ((Canvas) cur).repaint();
+                        try { Thread.sleep(170); } catch (Exception e) { break; }
+                    }
+                } finally {
+                    animThreadAlive = false;
+                }
+            }
+        }).start();
+    }
+
+    private void drawLoadingBar(Graphics g, int w, int y) {
+        g.setColor(0xB2DFDB);
+        g.fillRect(0, y, w, 3);
+        int segW = w / 3;
+        if (segW < 36) segW = 36;
+        int span = w + segW;
+        int pos = ((animTick * 18) % span) - segW;
+        int x1 = pos < 0 ? 0 : pos;
+        int x2 = pos + segW > w ? w : pos + segW;
+        g.setColor(0x25D366);
+        if (x2 > x1) g.fillRect(x1, y, x2 - x1, 3);
+    }
+
+    private void drawMiniSpinner(Graphics g, int cx, int cy, int r, int color) {
+        int angle = (animTick * 45) % 360;
+        g.setColor(0x128C7E);
+        g.drawArc(cx - r, cy - r, r * 2, r * 2, 0, 360);
+        g.setColor(color);
+        g.drawArc(cx - r, cy - r, r * 2, r * 2, angle, 130);
+        if (r > 3) {
+            int r2 = r - 1;
+            g.drawArc(cx - r2, cy - r2, r2 * 2, r2 * 2, angle, 130);
+        }
     }
 
     private void closeBt() {
@@ -349,6 +410,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         }
         splashCanvas.setStatus(msg);
         display.setCurrent(splashCanvas);
+        ensureAnimRunning();
     }
 
     private void showSettingsScreen() {
@@ -665,6 +727,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         if (display.getCurrent() != chatListCanvas) {
             display.setCurrent(chatListCanvas);
         }
+        ensureAnimRunning();
 
         new Thread(new Runnable() {
             public void run() {
@@ -734,12 +797,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         currentCanReply = true;
 
         chatCanvas = new ChatCanvas(name);
-        chatCanvas.setStatus("memuat...");
+        chatCanvas.setLoadingState(true, "memuat...");
         chatCanvas.addCommand(cmdReply);
         chatCanvas.addCommand(cmdRefresh);
         chatCanvas.addCommand(cmdBack);
         chatCanvas.setCommandListener(this);
         display.setCurrent(chatCanvas);
+        ensureAnimRunning();
         fetchMessages(false);
     }
 
@@ -748,7 +812,8 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         busyLoading = true;
         final int reqOffset = loadOlder ? msgOffset : 0;
         if (chatCanvas != null) {
-            chatCanvas.setStatus(loadOlder ? "muat lama..." : "memuat...");
+            chatCanvas.setLoadingState(true, loadOlder ? "muat lama..." : "memuat...");
+            ensureAnimRunning();
         }
         new Thread(new Runnable() {
             public void run() {
@@ -757,9 +822,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                         .append("|").append(MSGS_PER_PAGE)
                         .append("|").append(reqOffset).toString();
                     Vector lines = btRequest(cmd);
-                    if (lines.size() == 0) return;
+                    if (lines.size() == 0) {
+                        if (chatCanvas != null) chatCanvas.setLoadingState(false, "#Refr | 5:Balas");
+                        return;
+                    }
                     String header = (String) lines.elementAt(0);
                     if (!header.startsWith("OK|")) {
+                        if (chatCanvas != null) chatCanvas.setLoadingState(false, "#Refr | 5:Balas");
                         showAlert("Error", header, AlertType.ERROR, chatCanvas);
                         return;
                     }
@@ -772,7 +841,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                     for (int i = 1; i < lines.size(); i++) {
                         String[] cols = splitByPipe((String) lines.elementAt(i));
                         if (cols.length >= 4) {
-                            chunk.addElement(cols);
+                            String[] clean = new String[5];
+                            clean[0] = cols[0];
+                            clean[1] = cols[1];
+                            clean[2] = cols[2];
+                            clean[3] = cols[3];
+                            clean[4] = "0";
+                            chunk.addElement(clean);
                         }
                     }
 
@@ -787,9 +862,9 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                     chatCanvas.removeCommand(cmdLoadMore);
                     if (hasMoreMsgs) chatCanvas.addCommand(cmdLoadMore);
                     chatCanvas.setMessages(rawMessages, hasMoreMsgs, loadOlder);
-                    chatCanvas.setStatus(currentCanReply ? "#Refr | 5:Balas" : "Notif ditutup di HP");
+                    chatCanvas.setLoadingState(false, currentCanReply ? "#Refr | 5:Balas" : "Notif ditutup di HP");
                 } catch (Exception e) {
-                    if (chatCanvas != null) chatCanvas.setStatus("terputus | #Refr");
+                    if (chatCanvas != null) chatCanvas.setLoadingState(false, "terputus | #Refr");
                     showAlert("Error Pesan", e.toString(), AlertType.ERROR, chatCanvas);
                 } finally {
                     busyLoading = false;
@@ -817,7 +892,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             return;
         }
         display.setCurrent(chatCanvas);
-        if (chatCanvas != null) chatCanvas.setStatus("mengirim...");
+        final String[] pending = new String[] { "1", "Saya", "...", text, "1" };
+        rawMessages.addElement(pending);
+        if (chatCanvas != null) {
+            chatCanvas.setMessages(rawMessages, hasMoreMsgs, false);
+            chatCanvas.setLoadingState(true, "mengirim...");
+            ensureAnimRunning();
+        }
 
         new Thread(new Runnable() {
             public void run() {
@@ -828,11 +909,21 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                     if (res.startsWith("OK|")) {
                         fetchMessages(false);
                     } else {
-                        if (chatCanvas != null) chatCanvas.setStatus("#Refr | 5:Balas");
+                        pending[2] = "! Gagal";
+                        pending[4] = "2";
+                        if (chatCanvas != null) {
+                            chatCanvas.setMessages(rawMessages, hasMoreMsgs, false);
+                            chatCanvas.setLoadingState(false, "#Refr | 5:Balas");
+                        }
                         showAlert("Gagal Kirim", res, AlertType.ERROR, chatCanvas);
                     }
                 } catch (Exception e) {
-                    if (chatCanvas != null) chatCanvas.setStatus("#Refr | 5:Balas");
+                    pending[2] = "! Gagal";
+                    pending[4] = "2";
+                    if (chatCanvas != null) {
+                        chatCanvas.setMessages(rawMessages, hasMoreMsgs, false);
+                        chatCanvas.setLoadingState(false, "#Refr | 5:Balas");
+                    }
                     showAlert("Error Kirim", e.toString(), AlertType.ERROR, chatCanvas);
                 }
             }
@@ -1032,10 +1123,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             g.drawString("WhatsApp BT", 18, 3, Graphics.TOP | Graphics.LEFT);
             g.setColor(0xA5D6A7);
             g.setFont(fSub);
-            String rightLabel = loading
-                ? "memuat..."
-                : new StringBuffer("Hal ").append(currentPage).append("/").append(totalPages).toString();
-            g.drawString(rightLabel, w - 8, 6, Graphics.TOP | Graphics.RIGHT);
+            if (loading) {
+                drawMiniSpinner(g, w - 13, 12, 5, 0x25D366);
+                g.drawString("muat", w - 23, 6, Graphics.TOP | Graphics.RIGHT);
+            } else {
+                String rightLabel = new StringBuffer("Hal ").append(currentPage).append("/").append(totalPages).toString();
+                g.drawString(rightLabel, w - 8, 6, Graphics.TOP | Graphics.RIGHT);
+            }
 
             int halfW = w / 2;
             String tab0 = privUnread > 0 ? new StringBuffer("CHAT (").append(privUnread).append(")").toString() : "CHAT";
@@ -1050,6 +1144,10 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             g.setColor(0x25D366);
             if (currentTab == 0) g.fillRect(4, headerH - 3, halfW - 8, 3);
             else g.fillRect(halfW + 4, headerH - 3, halfW - 8, 3);
+
+            if (loading) {
+                drawLoadingBar(g, w, headerH);
+            }
 
             if (pageItems.size() == 0) {
                 g.setColor(0x667781);
@@ -1135,6 +1233,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private class ChatCanvas extends Canvas {
         private String title;
         private String status = "#Refr | 5:Balas";
+        boolean loading = false;
         private Vector bubbles = new Vector();
         private boolean showLoadMoreBanner = false;
         private int scrollY = 0;
@@ -1146,6 +1245,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
         ChatCanvas(String title) { this.title = title; }
         void setStatus(String s) { this.status = s; repaint(); }
+        void setLoadingState(boolean l, String s) { this.loading = l; this.status = s; repaint(); }
 
         void setMessages(Vector msgs, boolean moreOlder, boolean keepTop) {
             int w = getWidth();
@@ -1186,6 +1286,11 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                 b.lines = lines;
                 b.contentW = contentW;
                 b.bh = bh;
+                b.pendingState = 0;
+                if (cols.length >= 5) {
+                    if ("1".equals(cols[4])) b.pendingState = 1;
+                    else if ("2".equals(cols[4])) b.pendingState = 2;
+                }
                 built.addElement(b);
                 y += bh + 6;
             }
@@ -1253,9 +1358,21 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                     Bubble b = (Bubble) bubbles.elementAt(i);
                     if (y + b.bh >= headerH && y <= h) {
                         int bx = b.fromMe ? (w - b.contentW - 6) : 6;
-                        g.setColor(b.fromMe ? 0xDCF8C6 : 0xFFFFFF);
+                        int fillColor = b.fromMe ? 0xDCF8C6 : 0xFFFFFF;
+                        int borderColor = 0xCCCCCC;
+                        int timeColor = 0x667781;
+                        if (b.pendingState == 1) {
+                            fillColor = 0xE8F5E9;
+                            borderColor = 0x66BB6A;
+                            timeColor = 0x2E7D32;
+                        } else if (b.pendingState == 2) {
+                            fillColor = 0xFFEBEE;
+                            borderColor = 0xE57373;
+                            timeColor = 0xC62828;
+                        }
+                        g.setColor(fillColor);
                         g.fillRect(bx, y, b.contentW, b.bh);
-                        g.setColor(0xCCCCCC);
+                        g.setColor(borderColor);
                         g.drawRect(bx, y, b.contentW, b.bh);
 
                         int ty = y + 4;
@@ -1273,7 +1390,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                             ty += fText.getHeight();
                         }
 
-                        g.setColor(0x667781);
+                        g.setColor(timeColor);
                         g.setFont(fTime);
                         g.drawString(b.time, bx + b.contentW - 5, ty, Graphics.TOP | Graphics.RIGHT);
                     }
@@ -1286,10 +1403,14 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             g.fillRect(0, 0, w, headerH);
             g.setColor(0xFFFFFF);
             g.setFont(fBold);
-            g.drawString(title, 6, 2, Graphics.TOP | Graphics.LEFT);
+            g.drawString(fitText(title, fBold, loading ? w - 30 : w - 12), 6, 2, Graphics.TOP | Graphics.LEFT);
             g.setColor(0xA5D6A7);
             g.setFont(fTime);
-            g.drawString(status, 6, 16, Graphics.TOP | Graphics.LEFT);
+            g.drawString(fitText(status, fTime, loading ? w - 30 : w - 12), 6, 16, Graphics.TOP | Graphics.LEFT);
+            if (loading) {
+                drawMiniSpinner(g, w - 14, 15, 6, 0x25D366);
+                drawLoadingBar(g, w, headerH);
+            }
         }
 
         private Vector wrapText(String text, Font f, int maxW) {
@@ -1322,6 +1443,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         Vector lines;
         int contentW;
         int bh;
+        int pendingState; // 0=normal, 1=mengirim, 2=gagal
     }
 
     private class SplashCanvas extends Canvas {
@@ -1352,7 +1474,20 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
 
             g.setColor(0x667781);
             g.setFont(fSub);
-            g.drawString(status, w / 2, cy + 38, Graphics.TOP | Graphics.HCENTER);
+            g.drawString(fitText(status, fSub, w - 16), w / 2, cy + 38, Graphics.TOP | Graphics.HCENTER);
+
+            drawMiniSpinner(g, w / 2, cy + 68, 9, 0x25D366);
+            int bw = w - 64;
+            int bx = 32;
+            int by = cy + 86;
+            g.setColor(0xE0F2F1);
+            g.fillRoundRect(bx, by, bw, 5, 3, 3);
+            int seg = bw / 3;
+            int pos = ((animTick * 12) % (bw + seg)) - seg;
+            int x1 = pos < 0 ? 0 : pos;
+            int x2 = pos + seg > bw ? bw : pos + seg;
+            g.setColor(0x25D366);
+            if (x2 > x1) g.fillRect(bx + x1, by, x2 - x1, 5);
         }
     }
 }
