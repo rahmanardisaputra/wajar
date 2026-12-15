@@ -1,0 +1,9 @@
+MIDlet-1: NetLab, , NetLabMidlet
+MIDlet-Jar-Size: 7114
+MIDlet-Jar-URL: NetLab.jar
+MIDlet-Name: NetLab
+MIDlet-Permissions-Opt: javax.microedition.io.Connector.http, javax.microedition.io.Connector.socket, javax.microedition.io.Connector.https, javax.microedition.io.Connector.ssl, javax.microedition.io.Connector.datagram
+MIDlet-Vendor: Custom
+MIDlet-Version: 1.0.0
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0

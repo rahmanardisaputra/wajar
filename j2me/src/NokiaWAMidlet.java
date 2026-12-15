@@ -47,6 +47,17 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
     // 0 = Realtime (long-poll 20d), 1 = Hemat (cek tiap 30d), 2 = OFF (manual)
     private int autoSyncMode = 0;
     private boolean notifEnabled = true;
+    private int notifTone = 0; // 0..6 preset nada notif
+    private static final String[] TONE_NAMES = new String[] {
+        "WA Chime",
+        "Nokia SMS Klasik",
+        "Nokia Tune Mini",
+        "Ding-Dong Lembut",
+        "Beep Singkat (1x)",
+        "Kencang (3x)",
+        "Getar Saja"
+    };
+    private List toneList;
     private volatile boolean syncRunning = false;
     private volatile boolean syncOnline = false;
     private volatile boolean mediaBusy = false;
@@ -150,7 +161,10 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
     private Command cmdSwitchTab = new Command("Tab Chat/Grup", Command.SCREEN, 5);
     private Command cmdAutoSync = new Command("Auto-Notif", Command.SCREEN, 6);
     private Command cmdToggleNotif = new Command("Bunyi: ON/OFF", Command.SCREEN, 7);
+    private Command cmdPickTone = new Command("Pilih Nada", Command.SCREEN, 7);
     private Command cmdTestNotif = new Command("Tes Notif", Command.SCREEN, 7);
+    private Command cmdPreviewTone = new Command("Tes Nada", Command.OK, 1);
+    private Command cmdSaveTone = new Command("Pakai Nada", Command.SCREEN, 2);
     private Command cmdSettings = new Command("Pengaturan", Command.SCREEN, 8);
     private Command cmdLogout = new Command("Logout WA", Command.SCREEN, 8);
 
@@ -301,6 +315,12 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
                         try { autoSyncMode = Integer.parseInt(p[0].trim()); } catch (Exception e) {}
                         notifEnabled = !"0".equals(p[1].trim());
                     }
+                    if (p.length >= 3) {
+                        try {
+                            int t = Integer.parseInt(p[2].trim());
+                            if (t >= 0 && t < TONE_NAMES.length) notifTone = t;
+                        } catch (Exception e) {}
+                    }
                 }
             }
         } catch (Exception e) {
@@ -315,7 +335,9 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
             rs = RecordStore.openRecordStore(RMS_NAME, true);
             byte[] b1 = serverUrl.getBytes("UTF-8");
             byte[] b2 = pin.getBytes("UTF-8");
-            byte[] b3 = new StringBuffer().append(autoSyncMode).append("|").append(notifEnabled ? "1" : "0").toString().getBytes("UTF-8");
+            byte[] b3 = new StringBuffer().append(autoSyncMode)
+                .append("|").append(notifEnabled ? "1" : "0")
+                .append("|").append(notifTone).toString().getBytes("UTF-8");
             while (rs.getNumRecords() < 3) {
                 rs.addRecord(new byte[0], 0, 0);
             }
@@ -428,16 +450,114 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
         }
     }
 
+    private byte[] getToneSequence(int preset) {
+        if (preset == 1) {
+            // Nokia SMS Klasik (... -- ... Morse SMS)
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 48,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                88, 1, ToneControl.SILENCE, 1, 88, 1, ToneControl.SILENCE, 1, 88, 1,
+                ToneControl.SILENCE, 2,
+                88, 3, ToneControl.SILENCE, 1, 88, 3,
+                ToneControl.SILENCE, 2,
+                88, 1, ToneControl.SILENCE, 1, 88, 1, ToneControl.SILENCE, 1, 88, 1
+            };
+        }
+        if (preset == 2) {
+            // Nokia Tune Mini (Gran Vals)
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 45,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                88, 1, 86, 1, 78, 2, 80, 2,
+                85, 1, 83, 1, 74, 2, 76, 2,
+                83, 1, 81, 1, 73, 2, 76, 2, 81, 4
+            };
+        }
+        if (preset == 3) {
+            // Ding-Dong Lembut
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 30,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 65,
+                79, 2, ToneControl.SILENCE, 1, 76, 4
+            };
+        }
+        if (preset == 4) {
+            // Beep Singkat (1x)
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 36,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 90,
+                81, 2
+            };
+        }
+        if (preset == 5) {
+            // Kencang (3x)
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 42,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                84, 2, ToneControl.SILENCE, 1, 88, 2, ToneControl.SILENCE, 1, 91, 3,
+                ToneControl.SILENCE, 2,
+                84, 2, ToneControl.SILENCE, 1, 88, 2, ToneControl.SILENCE, 1, 91, 3
+            };
+        }
+        // Default 0: WA Chime
+        return new byte[] {
+            ToneControl.VERSION, 1,
+            ToneControl.TEMPO, 36,
+            ToneControl.RESOLUTION, 16,
+            ToneControl.SET_VOLUME, 100,
+            76, 1, 79, 1, 84, 3,
+            ToneControl.SILENCE, 1,
+            79, 1, 84, 3
+        };
+    }
+
+    private int getToneTailSleepMs(int preset) {
+        if (preset == 1 || preset == 2 || preset == 5) return 1450;
+        if (preset == 4) return 200;
+        return 750;
+    }
+
+    private void showTonePicker() {
+        toneList = new List("Pilih Nada Notif", Choice.IMPLICIT);
+        for (int i = 0; i < TONE_NAMES.length; i++) {
+            String lbl = (i == notifTone) ? cat("[*] ", TONE_NAMES[i]) : TONE_NAMES[i];
+            toneList.append(lbl, null);
+        }
+        if (notifTone >= 0 && notifTone < TONE_NAMES.length) {
+            toneList.setSelectedIndex(notifTone, true);
+        }
+        toneList.setSelectCommand(cmdPreviewTone);
+        toneList.addCommand(cmdSaveTone);
+        toneList.addCommand(cmdBack);
+        toneList.setCommandListener(this);
+        display.setCurrent(toneList);
+    }
+
     private void playNotifAlert(final boolean showDiag) {
+        playNotifAlert(showDiag, notifTone, false);
+    }
+
+    private void playNotifAlert(final boolean showDiag, final int toneIdx, final boolean isPreview) {
         new Thread(new Runnable() {
             public void run() {
                 synchronized (notifLock) {
                     long now = System.currentTimeMillis();
-                    if (!showDiag && (now - lastNotifTs) < 1200L) return;
+                    if (!showDiag && !isPreview && (now - lastNotifTs) < 1200L) return;
                     lastNotifTs = now;
 
+                    int safeTone = (toneIdx >= 0 && toneIdx < TONE_NAMES.length) ? toneIdx : 0;
                     boolean vibOk = false;
-                    String toneStatus = "ToneSeq OK";
+                    String toneStatus = TONE_NAMES[safeTone];
                     try {
                         if (display != null) {
                             display.flashBacklight(2500);
@@ -445,58 +565,52 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
                         }
                     } catch (Exception e) {}
 
-                    boolean played = false;
-                    Player p = null;
-                    try {
-                        p = Manager.createPlayer(Manager.TONE_DEVICE_LOCATOR);
-                        p.realize();
-                        ToneControl tc = (ToneControl) p.getControl("ToneControl");
-                        if (tc == null) {
-                            tc = (ToneControl) p.getControl("javax.microedition.media.control.ToneControl");
-                        }
-                        if (tc != null) {
-                            byte[] seq = new byte[] {
-                                ToneControl.VERSION, 1,
-                                ToneControl.TEMPO, 36,
-                                ToneControl.RESOLUTION, 16,
-                                ToneControl.SET_VOLUME, 100,
-                                76, 1,
-                                79, 1,
-                                84, 3,
-                                ToneControl.SILENCE, 1,
-                                79, 1,
-                                84, 3
-                            };
-                            tc.setSequence(seq);
-                            p.prefetch();
-                            p.start();
-                            played = true;
-                            try { Thread.sleep(500); } catch (Exception e) {}
-                            try { if (display != null) display.vibrate(350); } catch (Exception e) {}
-                            try { Thread.sleep(750); } catch (Exception e) {}
-                        }
-                    } catch (Exception e) {
-                        toneStatus = cat("SeqErr:", e.toString());
-                    } finally {
-                        if (p != null) {
-                            try { p.stop(); } catch (Exception e) {}
-                            try { p.close(); } catch (Exception e) {}
-                        }
-                    }
-
-                    if (!played) {
+                    if (safeTone == 6) {
+                        // Getar Saja
+                        try { Thread.sleep(480); } catch (Exception e) {}
+                        try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                    } else {
+                        boolean played = false;
+                        Player p = null;
                         try {
-                            Manager.playTone(79, 140, 100);
-                            try { Thread.sleep(360); } catch (Exception e) {}
-                            try { if (display != null) display.vibrate(350); } catch (Exception e) {}
-                            Manager.playTone(84, 240, 100);
-                            try { Thread.sleep(300); } catch (Exception e) {}
-                            toneStatus = "PlayTone OK";
+                            p = Manager.createPlayer(Manager.TONE_DEVICE_LOCATOR);
+                            p.realize();
+                            ToneControl tc = (ToneControl) p.getControl("ToneControl");
+                            if (tc == null) {
+                                tc = (ToneControl) p.getControl("javax.microedition.media.control.ToneControl");
+                            }
+                            if (tc != null) {
+                                tc.setSequence(getToneSequence(safeTone));
+                                p.prefetch();
+                                p.start();
+                                played = true;
+                                try { Thread.sleep(500); } catch (Exception e) {}
+                                try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                                try { Thread.sleep(getToneTailSleepMs(safeTone)); } catch (Exception e) {}
+                            }
                         } catch (Exception e) {
-                            toneStatus = cat("Err:", e.toString());
+                            toneStatus = cat("SeqErr:", e.toString());
+                        } finally {
+                            if (p != null) {
+                                try { p.stop(); } catch (Exception e) {}
+                                try { p.close(); } catch (Exception e) {}
+                            }
+                        }
+
+                        if (!played) {
                             try {
-                                if (display != null) AlertType.ALARM.playSound(display);
-                            } catch (Exception e2) {}
+                                Manager.playTone(79, 140, 100);
+                                try { Thread.sleep(360); } catch (Exception e) {}
+                                try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                                Manager.playTone(84, 240, 100);
+                                try { Thread.sleep(300); } catch (Exception e) {}
+                                toneStatus = "PlayTone OK";
+                            } catch (Exception e) {
+                                toneStatus = cat("Err:", e.toString());
+                                try {
+                                    if (display != null) AlertType.ALARM.playSound(display);
+                                } catch (Exception e2) {}
+                            }
                         }
                     }
 
@@ -758,6 +872,7 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
             chatListCanvas.addCommand(cmdSwitchTab);
             chatListCanvas.addCommand(cmdAutoSync);
             chatListCanvas.addCommand(cmdToggleNotif);
+            chatListCanvas.addCommand(cmdPickTone);
             chatListCanvas.addCommand(cmdTestNotif);
             chatListCanvas.addCommand(cmdSettings);
             chatListCanvas.addCommand(cmdLogout);
@@ -1391,7 +1506,12 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
         new Thread(new Runnable() {
             public void run() {
                 try {
-                    camPlayer = Manager.createPlayer("capture://video");
+                    // Nokia Series 40 (X2-02) mewajibkan capture://image agar getSnapshot() didukung
+                    try {
+                        camPlayer = Manager.createPlayer("capture://image");
+                    } catch (Exception eImg) {
+                        camPlayer = Manager.createPlayer("capture://video");
+                    }
                     camPlayer.realize();
                     camCtrl = (VideoControl) camPlayer.getControl("VideoControl");
                     if (camCtrl == null) {
@@ -1406,6 +1526,7 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
                     try { camCtrl.setDisplaySize(cw - 8, ch - 46); } catch (Exception e) {}
                     camCtrl.setDisplayLocation(4, 24);
                     camCtrl.setVisible(true);
+                    try { camPlayer.prefetch(); } catch (Exception e) {}
                     camPlayer.start();
                     cameraCanvas.setInfo("Tekan 5 untuk Jepret & Kirim");
                 } catch (Exception e) {
@@ -1423,20 +1544,29 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
         new Thread(new Runnable() {
             public void run() {
                 byte[] jpg = null;
-                try {
+                Exception lastErr = null;
+                String[] encodings = new String[] {
+                    "encoding=jpeg&width=320&height=240",
+                    "encoding=jpeg&width=640&height=480",
+                    "encoding=jpeg&width=160&height=120",
+                    "encoding=jpeg",
+                    null
+                };
+                System.gc();
+                for (int i = 0; i < encodings.length; i++) {
                     try {
-                        jpg = camCtrl.getSnapshot("encoding=jpeg&width=320&height=240");
-                    } catch (Exception e1) {
-                        try {
-                            jpg = camCtrl.getSnapshot("encoding=jpeg");
-                        } catch (Exception e2) {
-                            jpg = camCtrl.getSnapshot(null);
+                        jpg = camCtrl.getSnapshot(encodings[i]);
+                        if (jpg != null && jpg.length >= 100) {
+                            break;
                         }
+                    } catch (Exception ex) {
+                        lastErr = ex;
                     }
-                } catch (Exception e) {
+                }
+                if (jpg == null && lastErr != null) {
                     releaseCamera();
                     mediaBusy = false;
-                    showAlert("Jepret Gagal", e.toString(), AlertType.ERROR, chatCanvas);
+                    showAlert("Jepret Gagal", lastErr.toString(), AlertType.ERROR, chatCanvas);
                     return;
                 }
                 // Tutup kamera SEBELUM enkripsi agar RAM X2-02 lega
@@ -1756,6 +1886,21 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
             notifEnabled = !notifEnabled;
             saveConfig();
             showAlert("Notifikasi", notifEnabled ? "Bunyi & Getar: AKTIF" : "Bunyi & Getar: SENYAP", AlertType.INFO, chatListCanvas);
+        } else if (c == cmdPickTone) {
+            showTonePicker();
+        } else if ((c == cmdPreviewTone || c == List.SELECT_COMMAND) && d == toneList) {
+            int idx = toneList.getSelectedIndex();
+            if (idx >= 0 && idx < TONE_NAMES.length) {
+                playNotifAlert(false, idx, true);
+            }
+        } else if (c == cmdSaveTone && d == toneList) {
+            int idx = toneList.getSelectedIndex();
+            if (idx >= 0 && idx < TONE_NAMES.length) {
+                notifTone = idx;
+                notifEnabled = true;
+                saveConfig();
+                showAlert("Nada Disimpan", cat("Aktif: ", TONE_NAMES[notifTone]), AlertType.INFO, chatListCanvas);
+            }
         } else if (c == cmdTestNotif) {
             playNotifAlert(true);
         } else if (c == cmdLoadMore && d == chatCanvas) {
@@ -1833,7 +1978,7 @@ public class NokiaWAMidlet extends MIDlet implements CommandListener {
             } else if (d == chatCanvas) {
                 display.setCurrent(chatListCanvas);
                 fetchChats(currentTab, 1);
-            } else if (d == newChatForm || d == contactList || d == manageContactList) {
+            } else if (d == newChatForm || d == contactList || d == manageContactList || d == toneList) {
                 display.setCurrent(chatListCanvas);
                 if (d == manageContactList) fetchChats(currentTab, currentPage);
             } else if (d == editContactForm) {

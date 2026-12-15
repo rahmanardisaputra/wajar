@@ -1,0 +1,11 @@
+Manifest-Version: 1.0
+MIDlet-Name: WokaBBWA
+MIDlet-Version: 1.0.0
+MIDlet-Vendor: WokaProject
+MIDlet-Description: WhatsApp Bridge Client for BlackBerry Bold 9900 (BBOS 7)
+MIDlet-1: WokaBBWA, , BBWAMidlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1
+MIDlet-Touch-Support: true
+RIM-MIDlet-Flags-1: 0
+MIDlet-Permissions-Opt: javax.microedition.io.Connector.http, javax.microedition.io.Connector.https, javax.microedition.io.Connector.socket, javax.microedition.media.control.VideoControl.getSnapshot

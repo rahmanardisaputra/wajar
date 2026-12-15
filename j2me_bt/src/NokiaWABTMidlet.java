@@ -52,6 +52,17 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private boolean respReady = false;
     private volatile boolean readerAlive = false;
     private boolean notifEnabled = true;
+    private int notifTone = 0; // 0..6 preset nada notif
+    private static final String[] TONE_NAMES = new String[] {
+        "WA Chime",
+        "Nokia SMS Klasik",
+        "Nokia Tune Mini",
+        "Ding-Dong Lembut",
+        "Beep Singkat (1x)",
+        "Kencang (3x)",
+        "Getar Saja"
+    };
+    private List toneList;
     private final Object notifLock = new Object();
     private long lastNotifTs = 0L;
 
@@ -99,8 +110,11 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
     private Command cmdRefresh = new Command("Refresh (#)", Command.SCREEN, 2);
     private Command cmdSwitchTab = new Command("Tab Chat/Grup", Command.SCREEN, 3);
     private Command cmdToggleNotif = new Command("Notif: ON/OFF", Command.SCREEN, 4);
-    private Command cmdTestNotif = new Command("Tes Notif", Command.SCREEN, 5);
-    private Command cmdSettings = new Command("Ganti Android", Command.SCREEN, 6);
+    private Command cmdPickTone = new Command("Pilih Nada", Command.SCREEN, 5);
+    private Command cmdTestNotif = new Command("Tes Notif", Command.SCREEN, 6);
+    private Command cmdPreviewTone = new Command("Tes Nada", Command.OK, 1);
+    private Command cmdSaveTone = new Command("Pakai Nada", Command.SCREEN, 2);
+    private Command cmdSettings = new Command("Ganti Android", Command.SCREEN, 7);
 
     private Command cmdReply = new Command("Balas (5)", Command.OK, 1);
     private Command cmdLoadMore = new Command("Pesan Lama (*)", Command.SCREEN, 2);
@@ -278,16 +292,108 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         }
     }
 
+    private byte[] getToneSequence(int preset) {
+        if (preset == 1) {
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 48,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                88, 1, ToneControl.SILENCE, 1, 88, 1, ToneControl.SILENCE, 1, 88, 1,
+                ToneControl.SILENCE, 2,
+                88, 3, ToneControl.SILENCE, 1, 88, 3,
+                ToneControl.SILENCE, 2,
+                88, 1, ToneControl.SILENCE, 1, 88, 1, ToneControl.SILENCE, 1, 88, 1
+            };
+        }
+        if (preset == 2) {
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 45,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                88, 1, 86, 1, 78, 2, 80, 2,
+                85, 1, 83, 1, 74, 2, 76, 2,
+                83, 1, 81, 1, 73, 2, 76, 2, 81, 4
+            };
+        }
+        if (preset == 3) {
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 30,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 65,
+                79, 2, ToneControl.SILENCE, 1, 76, 4
+            };
+        }
+        if (preset == 4) {
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 36,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 90,
+                81, 2
+            };
+        }
+        if (preset == 5) {
+            return new byte[] {
+                ToneControl.VERSION, 1,
+                ToneControl.TEMPO, 42,
+                ToneControl.RESOLUTION, 16,
+                ToneControl.SET_VOLUME, 100,
+                84, 2, ToneControl.SILENCE, 1, 88, 2, ToneControl.SILENCE, 1, 91, 3,
+                ToneControl.SILENCE, 2,
+                84, 2, ToneControl.SILENCE, 1, 88, 2, ToneControl.SILENCE, 1, 91, 3
+            };
+        }
+        return new byte[] {
+            ToneControl.VERSION, 1,
+            ToneControl.TEMPO, 36,
+            ToneControl.RESOLUTION, 16,
+            ToneControl.SET_VOLUME, 100,
+            76, 1, 79, 1, 84, 3,
+            ToneControl.SILENCE, 1,
+            79, 1, 84, 3
+        };
+    }
+
+    private int getToneTailSleepMs(int preset) {
+        if (preset == 1 || preset == 2 || preset == 5) return 1450;
+        if (preset == 4) return 200;
+        return 750;
+    }
+
+    private void showTonePicker() {
+        toneList = new List("Pilih Nada Notif", Choice.IMPLICIT);
+        for (int i = 0; i < TONE_NAMES.length; i++) {
+            String lbl = (i == notifTone) ? cat("[*] ", TONE_NAMES[i]) : TONE_NAMES[i];
+            toneList.append(lbl, null);
+        }
+        if (notifTone >= 0 && notifTone < TONE_NAMES.length) {
+            toneList.setSelectedIndex(notifTone, true);
+        }
+        toneList.setSelectCommand(cmdPreviewTone);
+        toneList.addCommand(cmdSaveTone);
+        toneList.addCommand(cmdBack);
+        toneList.setCommandListener(this);
+        display.setCurrent(toneList);
+    }
+
     private void playNotifAlert(final boolean showDiag) {
+        playNotifAlert(showDiag, notifTone, false);
+    }
+
+    private void playNotifAlert(final boolean showDiag, final int toneIdx, final boolean isPreview) {
         new Thread(new Runnable() {
             public void run() {
                 synchronized (notifLock) {
                     long now = System.currentTimeMillis();
-                    if (!showDiag && (now - lastNotifTs) < 1200L) return;
+                    if (!showDiag && !isPreview && (now - lastNotifTs) < 1200L) return;
                     lastNotifTs = now;
 
+                    int safeTone = (toneIdx >= 0 && toneIdx < TONE_NAMES.length) ? toneIdx : 0;
                     boolean vibOk = false;
-                    String toneStatus = "ToneSeq OK";
+                    String toneStatus = TONE_NAMES[safeTone];
                     try {
                         if (display != null) {
                             display.flashBacklight(2500);
@@ -295,58 +401,51 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
                         }
                     } catch (Exception e) {}
 
-                    boolean played = false;
-                    Player p = null;
-                    try {
-                        p = Manager.createPlayer(Manager.TONE_DEVICE_LOCATOR);
-                        p.realize();
-                        ToneControl tc = (ToneControl) p.getControl("ToneControl");
-                        if (tc == null) {
-                            tc = (ToneControl) p.getControl("javax.microedition.media.control.ToneControl");
-                        }
-                        if (tc != null) {
-                            byte[] seq = new byte[] {
-                                ToneControl.VERSION, 1,
-                                ToneControl.TEMPO, 36,
-                                ToneControl.RESOLUTION, 16,
-                                ToneControl.SET_VOLUME, 100,
-                                76, 1,
-                                79, 1,
-                                84, 3,
-                                ToneControl.SILENCE, 1,
-                                79, 1,
-                                84, 3
-                            };
-                            tc.setSequence(seq);
-                            p.prefetch();
-                            p.start();
-                            played = true;
-                            try { Thread.sleep(500); } catch (Exception e) {}
-                            try { if (display != null) display.vibrate(350); } catch (Exception e) {}
-                            try { Thread.sleep(750); } catch (Exception e) {}
-                        }
-                    } catch (Exception e) {
-                        toneStatus = cat("SeqErr:", e.toString());
-                    } finally {
-                        if (p != null) {
-                            try { p.stop(); } catch (Exception e) {}
-                            try { p.close(); } catch (Exception e) {}
-                        }
-                    }
-
-                    if (!played) {
+                    if (safeTone == 6) {
+                        try { Thread.sleep(480); } catch (Exception e) {}
+                        try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                    } else {
+                        boolean played = false;
+                        Player p = null;
                         try {
-                            Manager.playTone(79, 140, 100);
-                            try { Thread.sleep(360); } catch (Exception e) {}
-                            try { if (display != null) display.vibrate(350); } catch (Exception e) {}
-                            Manager.playTone(84, 240, 100);
-                            try { Thread.sleep(300); } catch (Exception e) {}
-                            toneStatus = "PlayTone OK";
+                            p = Manager.createPlayer(Manager.TONE_DEVICE_LOCATOR);
+                            p.realize();
+                            ToneControl tc = (ToneControl) p.getControl("ToneControl");
+                            if (tc == null) {
+                                tc = (ToneControl) p.getControl("javax.microedition.media.control.ToneControl");
+                            }
+                            if (tc != null) {
+                                tc.setSequence(getToneSequence(safeTone));
+                                p.prefetch();
+                                p.start();
+                                played = true;
+                                try { Thread.sleep(500); } catch (Exception e) {}
+                                try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                                try { Thread.sleep(getToneTailSleepMs(safeTone)); } catch (Exception e) {}
+                            }
                         } catch (Exception e) {
-                            toneStatus = cat("Err:", e.toString());
+                            toneStatus = cat("SeqErr:", e.toString());
+                        } finally {
+                            if (p != null) {
+                                try { p.stop(); } catch (Exception e) {}
+                                try { p.close(); } catch (Exception e) {}
+                            }
+                        }
+
+                        if (!played) {
                             try {
-                                if (display != null) AlertType.ALARM.playSound(display);
-                            } catch (Exception e2) {}
+                                Manager.playTone(79, 140, 100);
+                                try { Thread.sleep(360); } catch (Exception e) {}
+                                try { if (display != null) display.vibrate(350); } catch (Exception e) {}
+                                Manager.playTone(84, 240, 100);
+                                try { Thread.sleep(300); } catch (Exception e) {}
+                                toneStatus = "PlayTone OK";
+                            } catch (Exception e) {
+                                toneStatus = cat("Err:", e.toString());
+                                try {
+                                    if (display != null) AlertType.ALARM.playSound(display);
+                                } catch (Exception e2) {}
+                            }
                         }
                     }
 
@@ -372,11 +471,25 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
         RecordStore rs = null;
         try {
             rs = RecordStore.openRecordStore(RMS_NAME, true);
-            if (rs.getNumRecords() >= 2) {
+            int n = rs.getNumRecords();
+            if (n >= 2) {
                 byte[] b1 = rs.getRecord(1);
                 byte[] b2 = rs.getRecord(2);
                 if (b1 != null) btAddr = new String(b1, "UTF-8");
                 if (b2 != null) btServiceUrl = new String(b2, "UTF-8");
+            }
+            if (n >= 3) {
+                byte[] b3 = rs.getRecord(3);
+                if (b3 != null && b3.length > 0) {
+                    String[] p = splitByPipe(new String(b3, "UTF-8"));
+                    if (p.length >= 1) notifEnabled = !"0".equals(p[0].trim());
+                    if (p.length >= 2) {
+                        try {
+                            int t = Integer.parseInt(p[1].trim());
+                            if (t >= 0 && t < TONE_NAMES.length) notifTone = t;
+                        } catch (Exception e) {}
+                    }
+                }
             }
         } catch (Exception e) {
         } finally {
@@ -390,11 +503,13 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             rs = RecordStore.openRecordStore(RMS_NAME, true);
             byte[] b1 = btAddr.getBytes("UTF-8");
             byte[] b2 = btServiceUrl.getBytes("UTF-8");
-            while (rs.getNumRecords() < 2) {
+            byte[] b3 = new StringBuffer(notifEnabled ? "1" : "0").append("|").append(notifTone).toString().getBytes("UTF-8");
+            while (rs.getNumRecords() < 3) {
                 rs.addRecord(new byte[0], 0, 0);
             }
             rs.setRecord(1, b1, 0, b1.length);
             rs.setRecord(2, b2, 0, b2.length);
+            rs.setRecord(3, b3, 0, b3.length);
         } catch (Exception e) {
         } finally {
             if (rs != null) try { rs.closeRecordStore(); } catch (Exception e) {}
@@ -718,6 +833,7 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             chatListCanvas.addCommand(cmdRefresh);
             chatListCanvas.addCommand(cmdSwitchTab);
             chatListCanvas.addCommand(cmdToggleNotif);
+            chatListCanvas.addCommand(cmdPickTone);
             chatListCanvas.addCommand(cmdTestNotif);
             chatListCanvas.addCommand(cmdSettings);
             chatListCanvas.addCommand(cmdExit);
@@ -967,7 +1083,23 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             fetchChats(currentTab == 0 ? 1 : 0, 1);
         } else if (c == cmdToggleNotif) {
             notifEnabled = !notifEnabled;
+            saveConfig();
             showAlert("Notifikasi", notifEnabled ? "Notif Getar & Bunyi: AKTIF" : "Notif Getar & Bunyi: MATI (Senyap)", AlertType.INFO, chatListCanvas);
+        } else if (c == cmdPickTone) {
+            showTonePicker();
+        } else if ((c == cmdPreviewTone || c == List.SELECT_COMMAND) && d == toneList) {
+            int idx = toneList.getSelectedIndex();
+            if (idx >= 0 && idx < TONE_NAMES.length) {
+                playNotifAlert(false, idx, true);
+            }
+        } else if (c == cmdSaveTone && d == toneList) {
+            int idx = toneList.getSelectedIndex();
+            if (idx >= 0 && idx < TONE_NAMES.length) {
+                notifTone = idx;
+                notifEnabled = true;
+                saveConfig();
+                showAlert("Nada Disimpan", cat("Aktif: ", TONE_NAMES[notifTone]), AlertType.INFO, chatListCanvas);
+            }
         } else if (c == cmdTestNotif) {
             playNotifAlert(true);
         } else if (c == cmdLoadMore && d == chatCanvas) {
@@ -986,6 +1118,8 @@ public class NokiaWABTMidlet extends MIDlet implements CommandListener, Discover
             if (d == btDeviceList) {
                 showSettingsScreen();
             } else if (d == settingsForm && chatListCanvas != null) {
+                display.setCurrent(chatListCanvas);
+            } else if (d == toneList && chatListCanvas != null) {
                 display.setCurrent(chatListCanvas);
             } else if (d == chatCanvas) {
                 display.setCurrent(chatListCanvas);

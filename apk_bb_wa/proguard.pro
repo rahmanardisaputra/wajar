@@ -1,0 +1,11 @@
+-injars build/unverified.jar
+-outjars dist/BBWA.jar
+-libraryjars lib/cldcapi11.jar
+-libraryjars lib/midpapi20.jar
+-libraryjars build/mmapi.jar
+
+-microedition
+-target 1.3
+-dontusemixedcaseclassnames
+-dontnote
+-keep public class * extends javax.microedition.midlet.MIDlet

@@ -15,11 +15,12 @@ __pycache__/
 *.bak
 javac.*.args
 
-# J2ME intermediate build outputs (keep dist/*.jar and dist/*.jad)
+# J2ME intermediate build outputs (keep dist/*.jar, dist/*.jad, and release/)
 j2me/build/
 j2me_bt/build/
 j2me_browser/build/
 j2me_netlab/build/
+apk_bb_wa/build/
 
 # Android Studio / Gradle local & build files
 apk/.gradle/
@@ -27,5 +28,10 @@ apk/.idea/
 apk/local.properties
 apk/build/
 apk/app/build/
+apk_wokawaserver/.gradle/
+apk_wokawaserver/.idea/
+apk_wokawaserver/local.properties
+apk_wokawaserver/build/
+apk_wokawaserver/app/build/
 *.iml
 .DS_Store
